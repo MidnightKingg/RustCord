@@ -31,7 +31,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{is_foreground, notify, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus};
+pub use win::{is_foreground, notify, remove, round_corners, set_badge, set_in_tray, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -43,6 +43,8 @@ pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
 pub fn remove() {}
 #[cfg(not(windows))]
 pub fn round_corners(_: isize) {}
+#[cfg(not(windows))]
+pub fn set_in_tray(_: isize, _: bool) {}
 #[cfg(not(windows))]
 pub fn is_foreground(_: isize) -> Option<bool> {
     None
@@ -403,13 +405,42 @@ mod win {
         icon
     }
 
+    thread_local! {
+        static TASKBAR: Option<windows::Win32::UI::Shell::ITaskbarList3> = unsafe {
+            windows::Win32::System::Com::CoCreateInstance(&windows::Win32::UI::Shell::TaskbarList, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).ok()
+        };
+    }
+
+    /// "Minimize RustCord to System Tray" (call from the UI thread). A hidden
+    /// window gets no frames on Windows, so RustCord would stop handling
+    /// messages and tray picks; instead the window is minimized (it keeps
+    /// running and notifying) and taken off the taskbar and Alt+Tab.
+    /// `false` puts it back on both.
+    pub fn set_in_tray(hwnd: isize, in_tray: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
+        if hwnd == 0 {
+            return;
+        }
+        // SAFETY: our own top-level window, from the UI thread.
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE);
+            let ex = if in_tray { (ex | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize) } else { ex & !(WS_EX_TOOLWINDOW as isize) };
+            SetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE, ex);
+        }
+        // The style alone only reaches the taskbar the next time the window
+        // is shown: remove or restore the button now.
+        TASKBAR.with(|tb| {
+            let Some(tb) = tb else { return };
+            let h = windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void);
+            // SAFETY: plain COM calls on our own window.
+            unsafe {
+                let _ = if in_tray { tb.DeleteTab(h) } else { tb.AddTab(h) };
+            }
+        });
+    }
+
     /// Put the badge on RustCord's taskbar button (call from the UI thread).
     pub fn set_badge(hwnd: isize, badge: super::Badge) {
-        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-        use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
-        thread_local! {
-            static TASKBAR: Option<ITaskbarList3> = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok() };
-        }
         TASKBAR.with(|tb| {
             let Some(tb) = tb else { return };
             unsafe {

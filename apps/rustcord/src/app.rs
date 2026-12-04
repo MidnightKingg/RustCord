@@ -932,24 +932,31 @@ impl RustCord {
     }
 
     /// Whether the title bar's X can hide the window in the notification
-    /// area. Linux only for now: on Windows a hidden window gets no frames,
-    /// so RustCord would stop handling anything (the tray's picks included)
-    /// until it is shown again.
+    /// area (Linux and Windows; on Windows see `tray::set_in_tray`).
     pub fn tray_available(&self) -> bool {
-        cfg!(target_os = "linux") && self.tray.is_some() && self.tray_usable
+        cfg!(any(target_os = "linux", windows)) && self.tray.is_some() && self.tray_usable
     }
 
     /// "Minimize RustCord to System Tray": the title bar's X hides the window
     /// (only that X: a close from outside, like the updater's or a second
-    /// launch's, still quits, so settings get saved).
+    /// launch's, still quits, so settings get saved). On Windows a hidden
+    /// window gets no frames, so it is minimized off the taskbar instead.
     pub fn hide_to_tray(&mut self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if cfg!(windows) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            crate::tray::set_in_tray(self.hwnd, true);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         self.window_hidden = true;
         log::info!("window: hidden in the notification area");
     }
 
     /// Bring the window back from the notification area.
     fn show_window(&mut self, ctx: &egui::Context) {
+        if self.window_hidden {
+            crate::tray::set_in_tray(self.hwnd, false);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
