@@ -97,7 +97,9 @@ fn main() -> eframe::Result<()> {
         .with_app_id("rustcord")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([940.0, 560.0])
-        .with_icon(app_icon());
+        .with_icon(app_icon())
+        // "Start Minimized": never shown; the first frame sends it to the tray.
+        .with_visible(!tray::start_minimized());
     // Discord's desktop app draws its own title bar. On macOS it keeps the
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).
