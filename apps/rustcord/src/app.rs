@@ -1037,6 +1037,13 @@ impl RustCord {
                         self.settings_open = true;
                     }
                 }
+                TrayAction::ToggleMute => self.toggle_self_mute(),
+                TrayAction::ToggleDeafen => self.toggle_self_deaf(),
+                TrayAction::VoiceSettings => {
+                    self.show_window(ctx);
+                    self.settings_tab = SettingsTab::VoiceVideo;
+                    self.settings_open = true;
+                }
                 TrayAction::Notification => {
                     self.show_window(ctx);
                     if let Some((guild, channel)) = self.notified.take().filter(|(_, c)| self.store.channels.contains_key(c)) {
@@ -3344,9 +3351,14 @@ impl RustCord {
     }
 
     /// The notification-area icon, as Discord's: how you are in a call
-    /// (deafened, muted, speaking, there), else a dot while the badge shows unread.
+    /// (deafened, muted, speaking, there), else a dot while the badge shows
+    /// unread. Also what its menu's Mute and Deafen show.
     fn update_tray_icon(&mut self) {
         let in_call = self.voice.as_ref().is_some_and(|v| v.connected);
+        // A moderator's mute (a server deafen mutes too) and deafen, from your voice state.
+        let flags = self.store.me_id().and_then(|me| self.store.voice_flags.get(&me).copied()).unwrap_or_default();
+        let (server_muted, server_deafened) = (flags.server_mute || flags.server_deaf, flags.server_deaf);
+        crate::tray::set_call_menu(in_call.then_some(crate::tray::CallMenu { muted: self.self_mute || self.self_deaf, deafened: self.self_deaf, server_muted, server_deafened }));
         let speaking = self.store.me_id().is_some_and(|me| self.is_speaking(me));
         let icon = crate::tray::TrayIcon::pick(in_call, self.self_deaf, self.self_mute, speaking, self.badge != crate::tray::Badge::None);
         if icon != self.tray_icon {

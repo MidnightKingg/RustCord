@@ -19,6 +19,10 @@ pub enum TrayAction {
     Reset,
     Restart,
     Quit,
+    /// The menu's call items (Discord's, in a call only).
+    ToggleMute,
+    ToggleDeafen,
+    VoiceSettings,
     /// A RustCord notification was clicked.
     Notification,
     /// Linux: the desktop started showing status notifier items again.
@@ -31,7 +35,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, is_foreground, notify, others_running, remove, round_corners, set_badge, set_tray_icon, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, from_tray, is_foreground, notify, others_running, remove, round_corners, set_badge, set_call_menu, set_tray_icon, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -61,6 +65,8 @@ pub fn notify(_: &str, _: &str) {}
 pub fn set_badge(_: isize, _: Badge) {}
 #[cfg(not(windows))]
 pub fn set_tray_icon(_: TrayIcon) {}
+#[cfg(not(windows))]
+pub fn set_call_menu(_: Option<CallMenu>) {}
 
 /// macOS: the badge on RustCord's Dock icon, as Discord's app shows it: the
 /// mention count, or a dot for unread messages.
@@ -230,6 +236,16 @@ pub enum TrayIcon {
     Deafened,
 }
 
+/// How you are in the call you're in, for the tray menu's Mute and Deafen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallMenu {
+    pub muted: bool,
+    pub deafened: bool,
+    /// A moderator's mute or deafen: the item is greyed, as in Discord.
+    pub server_muted: bool,
+    pub server_deafened: bool,
+}
+
 impl TrayIcon {
     #[cfg_attr(not(windows), allow(dead_code))]
     const ALL: [TrayIcon; 6] = [TrayIcon::Normal, TrayIcon::Unread, TrayIcon::Connected, TrayIcon::Speaking, TrayIcon::Muted, TrayIcon::Deafened];
@@ -264,6 +280,9 @@ mod win {
     const ID_RESET: usize = 3;
     const ID_RESTART: usize = 4;
     const ID_QUIT: usize = 5;
+    const ID_MUTE: usize = 9;
+    const ID_DEAFEN: usize = 10;
+    const ID_VOICE_SETTINGS: usize = 11;
 
     static TX: OnceLock<Mutex<Sender<TrayAction>>> = OnceLock::new();
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
@@ -720,6 +739,16 @@ mod win {
         icon
     }
 
+    /// The call the menu shows, as bits: 1 in a call, 2 muted, 4 deafened,
+    /// 8 server muted, 16 server deafened.
+    static CALL_MENU: AtomicIsize = AtomicIsize::new(0);
+
+    /// What the tray menu's call items show: None out of a call.
+    pub fn set_call_menu(call: Option<super::CallMenu>) {
+        let bits = call.map_or(0, |c| 1 | (c.muted as isize) << 1 | (c.deafened as isize) << 2 | (c.server_muted as isize) << 3 | (c.server_deafened as isize) << 4);
+        CALL_MENU.store(bits, Ordering::Release);
+    }
+
     /// Show `state` in the notification area, as Discord's tray icon does.
     pub fn set_tray_icon(state: super::TrayIcon) {
         TRAY_STATE.store(state as isize, Ordering::Release);
@@ -737,6 +766,15 @@ mod win {
 
     #[cfg(test)]
     mod badge_tests {
+        #[test]
+        fn call_menu_keeps_how_you_are() {
+            use std::sync::atomic::Ordering;
+            super::set_call_menu(Some(crate::tray::CallMenu { muted: true, deafened: false, server_muted: false, server_deafened: true }));
+            assert_eq!(super::CALL_MENU.load(Ordering::Acquire), 1 | 2 | 16);
+            super::set_call_menu(None);
+            assert_eq!(super::CALL_MENU.load(Ordering::Acquire), 0);
+        }
+
         #[test]
         fn tray_icons_are_drawn() {
             use crate::tray::TrayIcon::*;
@@ -912,10 +950,41 @@ mod win {
         Shell_NotifyIconW(NIM_ADD, &nid);
     }
 
+    /// Discord's call items, in a call only, between separators: Mute and
+    /// Deafen ticked as you are (greyed while a moderator has you muted or
+    /// deafened), then Voice Settings.
+    unsafe fn add_call_items(menu: HMENU) {
+        let call = CALL_MENU.load(Ordering::Acquire);
+        if call & 1 == 0 {
+            return;
+        }
+        let add = |flags, id: usize, label: &str| {
+            let w = wide(label);
+            AppendMenuW(menu, flags, id, w.as_ptr());
+        };
+        let ticked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        if call & 8 != 0 {
+            add(MF_STRING | MF_GRAYED | MF_CHECKED, ID_MUTE, "Server Muted");
+        } else {
+            add(MF_STRING | ticked(call & 2 != 0), ID_MUTE, "Mute");
+        }
+        if call & 16 != 0 {
+            add(MF_STRING | MF_GRAYED | MF_CHECKED, ID_DEAFEN, "Server Deafened");
+        } else {
+            add(MF_STRING | ticked(call & 4 != 0), ID_DEAFEN, "Deafen");
+        }
+        add(MF_STRING, ID_VOICE_SETTINGS, "Voice Settings");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    }
+
     unsafe fn show_menu(hwnd: HWND) {
         let menu = CreatePopupMenu();
         let items: [(usize, &str); 5] = [(ID_OPEN, "Open"), (ID_ABOUT, "About"), (ID_RESET, "Reset RustCord"), (ID_RESTART, "Restart"), (ID_QUIT, "Quit")];
         for (id, label) in items {
+            if id == ID_ABOUT {
+                add_call_items(menu);
+            }
             if id == ID_RESTART {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
@@ -948,6 +1017,9 @@ mod win {
                 match wparam & 0xffff {
                     ID_OPEN => send(TrayAction::Open),
                     ID_ABOUT => send(TrayAction::About),
+                    ID_MUTE => send(TrayAction::ToggleMute),
+                    ID_DEAFEN => send(TrayAction::ToggleDeafen),
+                    ID_VOICE_SETTINGS => send(TrayAction::VoiceSettings),
                     ID_RESET => {
                         let text = wide("Reset RustCord?\n\nThis logs you out, clears RustCord's cache and resets all of its settings. RustCord restarts afterwards.");
                         let title = wide("Reset RustCord");
