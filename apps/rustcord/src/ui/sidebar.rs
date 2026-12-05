@@ -362,11 +362,10 @@ struct RowOut {
     resp: Response,
     invite: bool,
     edit: bool,
-    /// Where the marks go: after the name, before the mention badge or
-    /// the hover buttons.
+    /// Where the marks go: after the name, before the mention badge, the
+    /// user count or the hover buttons.
     marks: Rect,
 }
-
 
 fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, ex: RowExtras) -> RowOut {
     // Private channels get Discord's locked icon (# / speaker with a padlock).
