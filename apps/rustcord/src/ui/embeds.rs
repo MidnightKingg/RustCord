@@ -1271,9 +1271,17 @@ impl RustCord {
         if !open {
             return;
         }
-        // The list: 8 px from the box, at most 282 px tall.
+        // User menus search the server as you type, as Discord's do: the loaded
+        // members filter at once, and Discord is asked for the rest by name.
+        let searchable = c.options.is_empty() && matches!(c.kind, 5 | 7);
+        let search_id = egui::Id::new(("select_search", m.id.0, &custom_id));
+        let query: String = if searchable { ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default() } else { String::new() };
+        let needle = query.trim().to_lowercase();
+        let options: Vec<&discord::model::SelectOption> = options.iter().filter(|o| needle.is_empty() || o.label.to_lowercase().contains(&needle)).collect();
+        // The list: 8 px from the box, at most 282 px tall (plus the search box).
         let row_h = |o: &discord::model::SelectOption| if o.description.is_some() { 56.0 } else { 40.0 };
-        let list_h = (options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(282.0);
+        let search_h = if searchable { 44.0 } else { 0.0 };
+        let list_h = (options.iter().map(|o| row_h(o)).sum::<f32>().max(40.0) + 2.0).min(282.0) + search_h;
         let below = rect.bottom() + 8.0 + list_h <= ui.ctx().screen_rect().bottom() - 8.0;
         let pos = if below { pos2(rect.left(), rect.bottom() + 8.0) } else { pos2(rect.left(), rect.top() - 8.0 - list_h) };
         let area = egui::Area::new(egui::Id::new(("select_list", m.id.0, &custom_id))).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
@@ -1285,13 +1293,30 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(w - 2.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    egui::ScrollArea::vertical().max_height(list_h - 2.0).show(ui, |ui| {
+                    if searchable {
+                        Frame::none().inner_margin(Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
+                            let mut q = query.clone();
+                            let field = ui.add(egui::TextEdit::singleline(&mut q).hint_text("Search").desired_width(w - 20.0));
+                            if query.is_empty() && !field.has_focus() {
+                                field.request_focus();
+                            }
+                            if q != query {
+                                let asked = q.trim().to_string();
+                                ui.data_mut(|d| d.insert_temp(search_id, q));
+                                if let Some(g) = self.store.channels.get(&m.channel_id).and_then(|ch| ch.guild_id).filter(|_| !asked.is_empty()) {
+                                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: asked });
+                                }
+                            }
+                        });
+                    }
+                    egui::ScrollArea::vertical().max_height(list_h - 2.0 - search_h).show(ui, |ui| {
                         ui.set_width(w - 2.0);
                         if options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "No options", FontId::proportional(13.0), t.text_muted);
+                            let empty = if needle.is_empty() { "No options" } else { "No results" };
+                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, empty, FontId::proportional(13.0), t.text_muted);
                         }
-                        for o in options {
+                        for o in options.iter().copied() {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(o)), Sense::click());
                             if resp.hovered() || o.default {
                                 ui.painter().rect_filled(r, 0.0, t.bg_hover);
