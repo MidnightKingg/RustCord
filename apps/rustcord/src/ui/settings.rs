@@ -3281,27 +3281,34 @@ impl RustCord {
 
         ui.add_space(18.0);
         field_label(ui, t, "Input Sensitivity");
-        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
-        let mut v = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) + 70.0;
-        let (changed, done) =
-            super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_in_sens"), track, &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
-        if changed || done {
-            self.voice_ui.prefs.input_sensitivity = v - 70.0;
-            if done {
-                self.voice_ui.changed();
-            } else {
-                self.voice_ui.apply();
-            }
+        if let Some(v) = toggle_row(ui, t, "Automatically determine input sensitivity", "RustCord sends you while it hears speech, and not fans, keys or room noise.", self.voice_ui.prefs.automatic_sensitivity) {
+            self.voice_ui.prefs.automatic_sensitivity = v;
+            self.voice_ui.changed();
         }
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(format!(
-                "Sound quieter than {:.0} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.",
-                self.voice_ui.prefs.input_sensitivity
-            ))
-            .size(13.0)
-            .color(t.text_muted),
-        );
+        // The slider is only for setting it yourself, as in Discord.
+        if !self.voice_ui.prefs.automatic_sensitivity {
+            let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
+            let mut v = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) + 70.0;
+            let (changed, done) =
+                super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_in_sens"), track, &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+            if changed || done {
+                self.voice_ui.prefs.input_sensitivity = v - 70.0;
+                if done {
+                    self.voice_ui.changed();
+                } else {
+                    self.voice_ui.apply();
+                }
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Sound quieter than {:.0} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.",
+                    self.voice_ui.prefs.input_sensitivity
+                ))
+                .size(13.0)
+                .color(t.text_muted),
+            );
+        }
 
         ui.add_space(16.0);
         subheading(ui, t, "Input Profile");
