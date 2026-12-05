@@ -305,6 +305,16 @@ impl RustCord {
     /// otherwise it takes their place, on the stage. Already watching it:
     /// put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
+        self.watch_stream_as(streamer, false);
+    }
+
+    /// Discord's "Start watching multiple streams": beside the streams
+    /// already open, whoever else is live.
+    pub fn watch_stream_also(&mut self, streamer: Id) {
+        self.watch_stream_as(streamer, true);
+    }
+
+    fn watch_stream_as(&mut self, streamer: Id, also: bool) {
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast("Join the voice channel to watch.", true);
             return;
@@ -317,7 +327,7 @@ impl RustCord {
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags.get(*u).is_some_and(|f| f.streaming)).count()
         });
-        let multiple = live >= 2;
+        let multiple = also || live >= 2;
         // Streams of a call you've left go first; one stream replaces another.
         let stop: Vec<Id> = self.watching.iter().filter(|w| !multiple || w.channel != channel).map(|w| w.streamer).collect();
         for s in stop {
@@ -706,7 +716,7 @@ impl RustCord {
     /// One watched stream in `rect`: its picture (or how far it got), Stream Info
     /// on hover when there's room, and with several streams its name and a
     /// close button.
-    fn paint_stream(&mut self, ui: &mut Ui, t: &Theme, rect: Rect, streamer: Id, several: bool) -> StreamCell {
+    fn paint_stream(&mut self, ui: &mut Ui, _t: &Theme, rect: Rect, streamer: Id, several: bool) -> StreamCell {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
@@ -867,6 +877,15 @@ impl RustCord {
                 }
             }
         }
+    }
+
+    /// A stream playing in its grid tile: Discord's quality tag (once
+    /// pictures arrive) and whether it's muted for you.
+    pub fn watch_badge(&self, streamer: Id) -> Option<(Option<String>, bool)> {
+        let w = self.watching.iter().find(|w| w.streamer == streamer)?;
+        let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
+        let tag = w.frame.is_some().then(|| quality_tag(if stats.height > 0 { stats.height } else { w.size.1 }, stats.fps));
+        Some((tag, w.muted))
     }
 
     /// Mute (or unmute) `streamer`'s stream for you.
