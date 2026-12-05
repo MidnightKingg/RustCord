@@ -84,8 +84,13 @@ enum Act {
     Settings,
     Invite,
     ShowNonVideo,
+    ShowOwnCamera,
+    GridView,
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
+    StreamMute(Id),
+    StreamAttenuation,
+    AttenuationStrength(f32, bool),
     StreamFullscreen(Id),
     WatchStream(Id),
     StopWatching(Id),
@@ -388,6 +393,9 @@ impl RustCord {
             _ => None,
         };
         let fullscreen = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_fullscreen(s));
+        let stream_muted = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_muted(s));
+        let (show_own_camera, grid) = (self.voice_ui.prefs.show_own_camera, self.golive_ui.stream_grid);
+        let (attenuate, mut strength) = (self.voice_ui.prefs.stream_attenuation, self.voice_ui.prefs.stream_attenuation_strength);
 
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
@@ -517,6 +525,12 @@ impl RustCord {
                                 }
                                 separator(ui, &t);
                             }
+                            if check_row(ui, &t, "Grid View", grid).clicked() {
+                                acts.push(Act::GridView);
+                            }
+                            if check_row(ui, &t, "Show My Own Camera", show_own_camera).clicked() {
+                                acts.push(Act::ShowOwnCamera);
+                            }
                             if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
                                 acts.push(Act::ShowNonVideo);
                             }
@@ -526,6 +540,15 @@ impl RustCord {
                             }
                         }
                         VoiceMenuKind::Stream(streamer) => {
+                            // Discord's order: Stop Watching; Mute and Stream Volume; the
+                            // picture; Stream Attenuation and its strength.
+                            if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Watching", false).clicked() {
+                                acts.push(Act::StopWatching(streamer));
+                            }
+                            separator(ui, &t);
+                            if check_row(ui, &t, "Mute", stream_muted).clicked() {
+                                acts.push(Act::StreamMute(streamer));
+                            }
                             let mut v = stream_volume.unwrap_or(100.0);
                             let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, 200.0);
                             if changed || done {
@@ -535,8 +558,15 @@ impl RustCord {
                             if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
                                 acts.push(Act::StreamFullscreen(streamer));
                             }
-                            if item_row(ui, &t, None, "Stop Watching", true).clicked() {
-                                acts.push(Act::StopWatching(streamer));
+                            separator(ui, &t);
+                            if check_row(ui, &t, "Stream Attenuation", attenuate).clicked() {
+                                acts.push(Act::StreamAttenuation);
+                            }
+                            ui.add(egui::Label::new(egui::RichText::new("Automatically reduce stream volume when people are talking.").size(12.0).color(t.text_muted)).wrap());
+                            ui.add_space(6.0);
+                            let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_atten", streamer.0)), "Stream Attenuation Strength", &mut strength, 100.0);
+                            if changed || done {
+                                acts.push(Act::AttenuationStrength(strength, done));
                             }
                         }
                         VoiceMenuKind::Notify(_) => {
@@ -747,6 +777,28 @@ impl RustCord {
                 }
                 Act::UserVolume(uid, v, done) => self.set_user_volume(uid, v, done),
                 Act::StreamVolume(uid, v, done) => self.set_watch_volume(uid, v / 100.0, done),
+                Act::StreamMute(uid) => self.toggle_watch_mute(uid),
+                Act::StreamAttenuation => {
+                    self.voice_ui.prefs.stream_attenuation = !self.voice_ui.prefs.stream_attenuation;
+                    self.voice_ui.changed();
+                }
+                Act::AttenuationStrength(v, done) => {
+                    self.voice_ui.prefs.stream_attenuation_strength = v.clamp(0.0, 100.0);
+                    if done {
+                        self.voice_ui.changed();
+                    }
+                }
+                Act::ShowOwnCamera => {
+                    self.voice_ui.prefs.show_own_camera = !self.voice_ui.prefs.show_own_camera;
+                    self.voice_ui.changed();
+                }
+                Act::GridView => {
+                    if self.golive_ui.stream_grid {
+                        self.golive_ui.stream_grid = false;
+                    } else {
+                        self.focus_stream(None);
+                    }
+                }
                 Act::StreamFullscreen(uid) => {
                     self.toggle_watch_fullscreen(uid);
                     close = true;
