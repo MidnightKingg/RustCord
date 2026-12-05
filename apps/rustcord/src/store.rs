@@ -205,6 +205,20 @@ impl GuildNotify {
     pub const CHANNEL_OPT_IN: u64 = 1 << 12;
 }
 
+/// A call's start time as Discord sends it: unix seconds (or milliseconds),
+/// as a number or a string, or an ISO 8601 time. None: no call.
+fn voice_start_secs(v: &Value) -> Option<u64> {
+    let n = match v {
+        Value::Number(n) => n.as_f64()? as u64,
+        Value::String(s) => match s.parse::<u64>() {
+            Ok(n) => n,
+            Err(_) => chrono::DateTime::parse_from_rfc3339(s).ok()?.timestamp() as u64,
+        },
+        _ => return None,
+    };
+    Some(if n > 100_000_000_000 { n / 1000 } else { n }).filter(|n| *n > 0)
+}
+
 #[derive(Default)]
 pub struct Store {
     pub me: Option<User>,
@@ -265,6 +279,9 @@ pub struct Store {
     /// Discord keeps one voice state per server, so a bot can be in several
     /// servers' calls at once.
     voice_at: HashMap<(Option<Id>, Id), Id>,
+    /// When each voice channel's current call started (unix seconds), from
+    /// CHANNEL_INFO and VOICE_CHANNEL_START_TIME_UPDATE: Discord's row timer.
+    pub voice_started: HashMap<Id, u64>,
     /// When the shown presence was processed (`processed_at_timestamp`).
     presence_ts: HashMap<Id, u64>,
     /// Mute / deafen / stream flags of everyone in voice, by (channel, user):
@@ -1239,6 +1256,24 @@ impl Store {
             n
         } else {
             0
+        }
+    }
+
+    /// A voice channel's status and call start time, from CHANNEL_INFO (each
+    /// of `d.channels`), VOICE_CHANNEL_STATUS_UPDATE or
+    /// VOICE_CHANNEL_START_TIME_UPDATE: only the fields present change.
+    pub fn voice_channel_info(&mut self, v: &Value) {
+        let Some(id) = Id::from_value(&v["id"]) else { return };
+        if let Some(status) = v.get("status") {
+            if let Some(c) = self.channels.get_mut(&id) {
+                c.status = status.as_str().filter(|s| !s.trim().is_empty()).map(String::from);
+            }
+        }
+        if let Some(start) = v.get("voice_start_time") {
+            match voice_start_secs(start) {
+                Some(s) => self.voice_started.insert(id, s),
+                None => self.voice_started.remove(&id),
+            };
         }
     }
 
@@ -2536,5 +2571,31 @@ mod tests {
         }));
         assert_eq!(store.guild_mentions(Id(500)), 4, "general 1, voice 1, the muted channel's 2");
         assert_eq!(store.badge_mentions(), 6, "the server's 4 and the DM's 2");
+    }
+}
+
+#[cfg(test)]
+mod voice_channel_info_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn voice_channels_keep_their_status_and_call_start() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [{ "id": "11", "type": 2, "name": "Voice" }] }));
+        store.voice_channel_info(&json!({ "id": "11", "status": "playing GTA", "voice_start_time": 1_764_900_000 }));
+        assert_eq!(store.channels[&Id(11)].status.as_deref(), Some("playing GTA"));
+        assert_eq!(store.voice_started[&Id(11)], 1_764_900_000);
+        // Milliseconds, a numeric string or an ISO time are the same second.
+        store.voice_channel_info(&json!({ "id": "11", "voice_start_time": 1_764_900_000_000u64 }));
+        assert_eq!(store.voice_started[&Id(11)], 1_764_900_000);
+        store.voice_channel_info(&json!({ "id": "11", "voice_start_time": "2025-12-05T02:00:00+00:00" }));
+        assert_eq!(store.voice_started[&Id(11)], 1_764_900_000);
+        // Only the fields sent change; null or empty clears.
+        store.voice_channel_info(&json!({ "id": "11", "status": "" }));
+        assert_eq!(store.channels[&Id(11)].status, None);
+        assert!(store.voice_started.contains_key(&Id(11)));
+        store.voice_channel_info(&json!({ "id": "11", "voice_start_time": null }));
+        assert!(!store.voice_started.contains_key(&Id(11)));
     }
 }
