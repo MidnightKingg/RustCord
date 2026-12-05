@@ -210,6 +210,14 @@ impl RustCord {
             }
             invite |= self.call_tiles(ui, &t, tiles_area, channel, gid, can_invite && watching.is_none());
             self.call_controls(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), can_invite);
+            if chat_w == 0.0 && self.voice_ui.prefs.show_message_previews {
+                // (The voice chat's messages are only kept once it's loaded.)
+                self.ensure_loaded(channel);
+                let area = Rect::from_min_max(pos2(full.left() + 16.0, body.top()), pos2(main_right - 16.0, full.bottom() - bar_h - 8.0));
+                if self.message_previews(ui, &t, channel, gid, area) {
+                    self.golive_ui.chat_open = true;
+                }
+            }
         } else {
             self.call_lobby(ui, &t, body, channel, &name);
         }
@@ -476,6 +484,42 @@ impl RustCord {
             return r.clicked();
         }
         false
+    }
+
+    /// Discord's "Show New Message Previews": the voice chat's newest messages
+    /// (the last 8 s, up to 3, newest lowest) float bottom-left over the call
+    /// while its chat is closed. True when one was clicked (open the chat).
+    fn message_previews(&self, ui: &mut Ui, t: &Theme, channel: Id, gid: Option<Id>, area: Rect) -> bool {
+        const SHOWN_FOR_MS: u64 = 8000;
+        let now = crate::app::now_ms();
+        let me = self.store.me_id();
+        let Some(cm) = self.store.messages.get(&channel) else { return false };
+        let recent: Vec<&discord::model::Message> =
+            cm.list.iter().rev().take(3).filter(|m| Some(m.author.id) != me && !m.meta.pending && now.saturating_sub(m.id.timestamp_ms()) < SHOWN_FOR_MS).collect();
+        if recent.is_empty() {
+            return false;
+        }
+        let (w, h) = (area.width().min(340.0), 52.0);
+        let mut bottom = area.bottom();
+        let mut open = false;
+        for m in recent {
+            let r = Rect::from_min_size(pos2(area.left(), bottom - h), vec2(w, h));
+            bottom -= h + 8.0;
+            let resp = ui.interact(r, egui::Id::new(("call_message_preview", m.id.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().rect_filled(r, 10.0, t.bg_floating);
+            ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0_f32, if resp.hovered() { overlay(0.3) } else { t.border_subtle }));
+            let name = self.store.nick_in(gid, Some(channel), m.author.id).unwrap_or_else(|| m.author.display_name().to_string());
+            paint_avatar(ui, Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(32.0, 32.0)), Some(m.author.avatar_or_default(64)), &name);
+            let text = r.with_min_x(r.left() + 52.0).with_max_x(r.right() - 10.0);
+            let p = ui.painter_at(text);
+            paint_text_emoji(ui, &p, pos2(text.left(), r.top() + 17.0), &name, FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            let line = m.content.lines().find(|l| !l.trim().is_empty()).unwrap_or("Sent an attachment");
+            paint_text_emoji(ui, &p, pos2(text.left(), r.top() + 36.0), line, FontId::proportional(13.0), t.text_normal);
+            open |= resp.clicked();
+        }
+        // Gone after their 8 s.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        open
     }
 
     /// Not in this call: who's here and a Join button.
