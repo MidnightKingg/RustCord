@@ -7,6 +7,7 @@ mod message_logger;
 pub mod message_select;
 mod no_reply_mention;
 mod reverse_image_search;
+mod send_timestamps;
 mod silent_message_toggle;
 mod silent_typing;
 mod text_replace;
@@ -20,6 +21,7 @@ pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
 pub use no_reply_mention::NoReplyMention;
 pub use reverse_image_search::ReverseImageSearch;
+pub use send_timestamps::SendTimestamps;
 pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
@@ -37,6 +39,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(SilentTyping),
         Box::new(NoReplyMention),
         Box::new(TextReplace),
+        Box::new(SendTimestamps),
         Box::new(AnonymiseFileNames),
         Box::new(Unindent),
         Box::new(ReverseImageSearch),
