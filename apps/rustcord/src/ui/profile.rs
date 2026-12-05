@@ -3921,7 +3921,9 @@ impl RustCord {
                     chosen = Some(0);
                 }
                 ui.add_space(8.0);
-                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                // (The window has no height of its own; without a minimum the list
+                // got egui's 64 px, about two results.)
+                ScrollArea::vertical().max_height(360.0).min_scrolled_height(360.0).show(ui, |ui| {
                     for (i, (label, sub, avatar, _)) in items.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

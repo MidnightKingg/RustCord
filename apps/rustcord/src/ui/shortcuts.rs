@@ -339,7 +339,9 @@ impl RustCord {
                         self.switcher = None;
                     } else if !other_dialog_up(ctx) {
                         self.shortcuts_open = false;
-                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("switcher_opened"), ctx.cumulative_pass_nr()));
+                        // (Read before data_mut: asking the context inside its own lock froze RustCord.)
+                        let pass = ctx.cumulative_pass_nr();
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("switcher_opened"), pass));
                         self.switcher = Some(String::new());
                     }
                 }
