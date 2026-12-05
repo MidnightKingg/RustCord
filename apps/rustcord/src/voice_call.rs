@@ -196,6 +196,9 @@ pub struct VoicePrefs {
     pub show_non_video: bool,
     /// Call view "Show My Own Camera": your camera in your own tile.
     pub show_own_camera: bool,
+    /// Call view "Show New Message Previews": the voice chat's new messages
+    /// float over the call while its chat is closed.
+    pub show_message_previews: bool,
     /// "Stream Attenuation": streams you watch play quieter while people in
     /// the call talk, by `stream_attenuation_strength` (0–100 %), like Discord.
     pub stream_attenuation: bool,
@@ -240,6 +243,7 @@ impl Default for VoicePrefs {
             local_mutes: Default::default(),
             show_non_video: true,
             show_own_camera: true,
+            show_message_previews: true,
             stream_attenuation: true,
             stream_attenuation_strength: 50.0,
             soundboard_volume: 100.0,

@@ -87,6 +87,7 @@ enum Act {
     ShowNonVideo,
     ShowOwnCamera,
     GridView,
+    MessagePreviews,
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
     StreamMute(Id),
@@ -398,6 +399,7 @@ impl RustCord {
         let fullscreen = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_fullscreen(s));
         let stream_muted = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_muted(s));
         let (show_own_camera, grid) = (self.voice_ui.prefs.show_own_camera, self.golive_ui.stream_grid);
+        let previews = self.voice_ui.prefs.show_message_previews;
         let (attenuate, mut strength) = (self.voice_ui.prefs.stream_attenuation, self.voice_ui.prefs.stream_attenuation_strength);
 
         let (pivot, pos) = match kind {
@@ -536,6 +538,9 @@ impl RustCord {
                             }
                             if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
                                 acts.push(Act::ShowNonVideo);
+                            }
+                            if check_row(ui, &t, "Show New Message Previews", previews).clicked() {
+                                acts.push(Act::MessagePreviews);
                             }
                             separator(ui, &t);
                             if item_row(ui, &t, Some(icon::SETTINGS), "Voice & Video Settings", false).clicked() {
@@ -789,6 +794,10 @@ impl RustCord {
                     if done {
                         self.voice_ui.changed();
                     }
+                }
+                Act::MessagePreviews => {
+                    self.voice_ui.prefs.show_message_previews = !self.voice_ui.prefs.show_message_previews;
+                    self.voice_ui.changed();
                 }
                 Act::ShowOwnCamera => {
                     self.voice_ui.prefs.show_own_camera = !self.voice_ui.prefs.show_own_camera;
