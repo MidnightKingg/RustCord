@@ -1234,7 +1234,14 @@ impl RustCord {
         let waiting = self.interaction_state(m.id, Some(&custom_id));
         let off = c.disabled || waiting.is_some();
         let fade = if off { 0.5 } else { 1.0 };
-        let current = c.options.iter().find(|o| o.default);
+        let listed;
+        let options: &[discord::model::SelectOption] = if c.options.is_empty() {
+            listed = self.select_choices(m, c);
+            &listed
+        } else {
+            &c.options
+        };
+        let current = options.iter().find(|o| o.default);
         let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| "Make a selection".into());
         let open = !off && self.open_select.as_ref().is_some_and(|(msg, id)| *msg == m.id && *id == custom_id);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if off { Sense::hover() } else { Sense::click() });
@@ -1266,7 +1273,7 @@ impl RustCord {
         }
         // The list: 8 px from the box, at most 282 px tall.
         let row_h = |o: &discord::model::SelectOption| if o.description.is_some() { 56.0 } else { 40.0 };
-        let list_h = (c.options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(282.0);
+        let list_h = (options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(282.0);
         let below = rect.bottom() + 8.0 + list_h <= ui.ctx().screen_rect().bottom() - 8.0;
         let pos = if below { pos2(rect.left(), rect.bottom() + 8.0) } else { pos2(rect.left(), rect.top() - 8.0 - list_h) };
         let area = egui::Area::new(egui::Id::new(("select_list", m.id.0, &custom_id))).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
@@ -1280,11 +1287,11 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     egui::ScrollArea::vertical().max_height(list_h - 2.0).show(ui, |ui| {
                         ui.set_width(w - 2.0);
-                        if c.options.is_empty() {
+                        if options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Pick in Discord (user, role and channel menus aren't supported yet)", FontId::proportional(13.0), t.text_muted);
+                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "No options", FontId::proportional(13.0), t.text_muted);
                         }
-                        for o in &c.options {
+                        for o in options {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(o)), Sense::click());
                             if resp.hovered() || o.default {
                                 ui.painter().rect_filled(r, 0.0, t.bg_hover);
@@ -1317,6 +1324,50 @@ impl RustCord {
         if outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             actions.push(UiAction::ToggleSelect { msg: m.id, custom_id });
         }
+    }
+
+    /// Discord sends no options for user (5), role (6), mentionable (7) and
+    /// channel (8) menus: the app lists them. Here: the server's roles (not
+    /// @everyone, highest first), its channels of the kinds the bot asked for
+    /// that you can see, and the members RustCord has loaded, by name.
+    fn select_choices(&self, m: &Message, c: &Component) -> Vec<discord::model::SelectOption> {
+        use discord::model::{channel_kind, permissions, SelectOption};
+        let Some(g) = self.store.channels.get(&m.channel_id).and_then(|ch| ch.guild_id) else { return Vec::new() };
+        let opt = |label: String, value: discord::model::Id| SelectOption { label, value: value.to_string(), ..Default::default() };
+        let mut out = Vec::new();
+        if matches!(c.kind, 6 | 7) {
+            if let Some(gs) = self.store.guilds.get(&g) {
+                let mut roles: Vec<_> = gs.guild.roles.iter().filter(|r| r.id != g).collect();
+                roles.sort_by_key(|r| std::cmp::Reverse(r.position));
+                out.extend(roles.into_iter().map(|r| opt(format!("@{}", r.name), r.id)));
+            }
+        }
+        if matches!(c.kind, 5 | 7) {
+            // shortcut: only members already loaded (no search box); add Discord's member search to upgrade.
+            let mut users: Vec<(String, discord::model::Id)> = self
+                .store
+                .members
+                .iter()
+                .filter(|((mg, _), _)| *mg == g)
+                .map(|((_, u), member)| (member.nick.clone().unwrap_or_else(|| self.store.users.get(u).map(|x| x.display_name().to_string()).unwrap_or_default()), *u))
+                .filter(|(name, _)| !name.is_empty())
+                .collect();
+            users.sort_by_key(|(n, _)| n.to_lowercase());
+            out.extend(users.into_iter().map(|(n, u)| opt(n, u)));
+        }
+        if c.kind == 8 {
+            let mut chans: Vec<_> = self
+                .store
+                .channels
+                .values()
+                .filter(|ch| ch.guild_id == Some(g) && if c.channel_types.is_empty() { ch.kind != channel_kind::GUILD_CATEGORY } else { c.channel_types.contains(&ch.kind) })
+                .filter(|ch| self.store.channel_perms(ch).is_some_and(|p| p & permissions::VIEW_CHANNEL != 0))
+                .collect();
+            chans.sort_by_key(|ch| (ch.position, ch.id));
+            let hash = |k: u8| if channel_kind::is_voice(k) || k == channel_kind::GUILD_CATEGORY { "" } else { "#" };
+            out.extend(chans.into_iter().map(|ch| opt(format!("{}{}", hash(ch.kind), ch.name.clone().unwrap_or_default()), ch.id)));
+        }
+        out
     }
 }
 
