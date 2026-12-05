@@ -194,6 +194,8 @@ pub struct VoicePrefs {
     pub local_mutes: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
+    /// Go Live's Stream Mode, as last picked: 0 Gaming, 1 Screenshare, 2 Custom.
+    pub stream_mode: u8,
     /// Call view "Show My Own Camera": your camera in your own tile.
     pub show_own_camera: bool,
     /// Call view "Show New Message Previews": the voice chat's new messages
@@ -242,6 +244,7 @@ impl Default for VoicePrefs {
             stream_volumes: Default::default(),
             local_mutes: Default::default(),
             show_non_video: true,
+            stream_mode: 0,
             show_own_camera: true,
             show_message_previews: true,
             stream_attenuation: true,
