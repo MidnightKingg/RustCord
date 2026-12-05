@@ -722,7 +722,7 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
-        let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.clone(), w.channel, w.muted);
+        let (size, tex, channel, muted) = (w.size, w.frame.clone(), w.channel, w.muted);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hovered = ui.rect_contains_pointer(rect);
@@ -736,10 +736,9 @@ impl RustCord {
                 egui::Image::new((tex.id(), video.size())).rounding(Rounding::same(8.0)).paint_at(ui, video);
             }
             None => {
-                let text = if connected { "Waiting for the first frame…" } else { "Connecting to the stream…" };
-                let (icon, font) = if small { (20.0, 12.0) } else { (30.0, 14.0) };
-                p.text(rect.center() - vec2(0.0, icon * 0.5), Align2::CENTER_CENTER, SCREEN, icon_font(icon), t.text_muted);
-                p.text(rect.center() + vec2(0.0, font * 1.6), Align2::CENTER_CENTER, text, FontId::proportional(font), t.text_muted);
+                // Discord's three pulsing dots until the first picture arrives
+                // (the rest of the tile, LIVE, name and buttons, is there already).
+                crate::ui::interactions::loading_dots(ui, rect.center(), Color32::from_gray(190));
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
@@ -770,14 +769,17 @@ impl RustCord {
             // Keep the numbers fresh while it's shown.
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        if several {
-            // Whose stream it is, bottom-left.
+        {
+            // Whose stream it is, bottom-left, with Discord's screen mark.
             let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
             let name = self.store.nick_in(gid, Some(channel), streamer).or_else(|| self.store.users.get(&streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
             let g = p.layout_no_wrap(name, bold(12.5), Color32::WHITE);
-            let label = Rect::from_min_size(pos2(rect.left() + 8.0, rect.bottom() - 8.0 - 22.0), vec2(g.size().x + 16.0, 22.0));
+            let label = Rect::from_min_size(pos2(rect.left() + 8.0, rect.bottom() - 8.0 - 24.0), vec2(g.size().x + 34.0, 24.0));
             p.rect_filled(label, 6.0, Color32::from_black_alpha(170));
-            p.galley(pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            p.text(pos2(label.left() + 14.0, label.center().y), Align2::CENTER_CENTER, SCREEN, icon_font(12.0), Color32::WHITE);
+            p.galley(pos2(label.left() + 26.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
+        }
+        if several {
             // Stop watching this one, top-right, while the pointer is on it.
             if hovered {
                 let b = Rect::from_min_size(pos2(rect.right() - 8.0 - 28.0, rect.top() + 8.0), vec2(28.0, 28.0));
@@ -787,18 +789,20 @@ impl RustCord {
                 out.close = r.on_hover_text("Stop Watching").clicked();
             }
         }
-        if tex.is_some() && !small {
-            // Discord's quality tag and LIVE, top-right (where the close button
-            // goes while the pointer is on one of several streams).
+        if !small {
+            // Discord's quality tag (once pictures arrive) and LIVE, top-right
+            // (where the close button goes while the pointer is on one of several).
             if !(several && hovered) {
-                let h = if stats.height > 0 { stats.height } else { size.1 };
-                let g = p.layout_no_wrap(quality_tag(h, stats.fps), bold(11.0), Color32::WHITE);
                 let live_w = p.layout_no_wrap("LIVE".into(), bold(11.0), Color32::WHITE).size().x + 10.0;
                 let (y, live_x) = (rect.top() + 20.0, rect.right() - 12.0 - live_w);
                 paint_live(&p, pos2(live_x, y), 11.0);
-                let tag = Rect::from_min_size(pos2(live_x - 4.0 - g.size().x - 12.0, y - g.size().y / 2.0 - 2.0), g.size() + vec2(12.0, 4.0));
-                p.rect_filled(tag, 4.0, Color32::from_black_alpha(170));
-                p.galley(tag.min + vec2(6.0, 2.0), g, Color32::WHITE);
+                if tex.is_some() {
+                    let h = if stats.height > 0 { stats.height } else { size.1 };
+                    let g = p.layout_no_wrap(quality_tag(h, stats.fps), bold(11.0), Color32::WHITE);
+                    let tag = Rect::from_min_size(pos2(live_x - 4.0 - g.size().x - 12.0, y - g.size().y / 2.0 - 2.0), g.size() + vec2(12.0, 4.0));
+                    p.rect_filled(tag, 4.0, Color32::from_black_alpha(170));
+                    p.galley(tag.min + vec2(6.0, 2.0), g, Color32::WHITE);
+                }
             }
             // "Options" and Mute / Unmute, bottom-right, while the pointer is on it.
             if hovered {
