@@ -72,13 +72,13 @@ impl Plugin for TypingIndicator {
     }
 }
 
-/// Vencord's CallTimer: how long you've been in the call, in the Voice
-/// Connected panel.
+/// Vencord's CallTimer: "Connected for 1:02:03" under the channel in the
+/// Voice Connected panel.
 pub struct CallTimer;
 
 impl Plugin for CallTimer {
     fn meta(&self) -> PluginMeta {
-        meta(CALL_TIMER_ID, "Shows how long you've been in the call, beside \"Voice Connected\".")
+        meta(CALL_TIMER_ID, "Shows how long you've been in the call, under the channel in the Voice Connected panel.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
