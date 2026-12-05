@@ -987,6 +987,16 @@ pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text:
                 // The full-width "・" servers use as a separator: the fallback
                 // font draws it small and high; Discord shows a centred dot.
                 '\u{30FB}' | '\u{FF65}' => run.push_str(" · "),
+                // The vertical bars servers put between an emoji and the name
+                // ("📢┃news"): the fallback font hangs them below the line, beside
+                // the emoji like a corner; Discord shows a bar centred on the text.
+                c if separator_bar(c).is_some() => {
+                    flush(&mut run, &mut x);
+                    let (adv, h) = (font.size * 0.5, font.size * 0.95);
+                    let cx = x + adv / 2.0;
+                    painter.line_segment([pos2(cx, pos.y - h / 2.0), pos2(cx, pos.y + h / 2.0)], egui::Stroke::new(separator_bar(c).unwrap_or(1.0), color));
+                    x += adv;
+                }
                 c => run.push(c),
             }
             i += 1;
@@ -994,6 +1004,16 @@ pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text:
     }
     flush(&mut run, &mut x);
     Rect::from_min_max(pos2(pos.x, pos.y - size / 2.0), pos2(x, pos.y + size / 2.0))
+}
+
+/// A vertical-bar separator `paint_text_emoji` draws itself, and its stroke:
+/// heavy "┃", light "│", "︱" and the full-width "｜".
+fn separator_bar(c: char) -> Option<f32> {
+    match c {
+        '\u{2503}' => Some(2.0),
+        '\u{2502}' | '\u{FE31}' | '\u{FF5C}' => Some(1.2),
+        _ => None,
+    }
 }
 
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`
@@ -1014,6 +1034,7 @@ pub fn elide_text_emoji<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32) -
                 x += match chars[i] {
                     '\u{FE0F}' | '\u{FE0E}' | '\u{200D}' => 0.0,
                     '\u{30FB}' | '\u{FF65}' => f.glyph_width(font, ' ') * 2.0 + f.glyph_width(font, '·'),
+                    c if separator_bar(c).is_some() => font.size * 0.5,
                     c => f.glyph_width(font, c),
                 };
                 i += 1;
