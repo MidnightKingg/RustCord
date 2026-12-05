@@ -11,6 +11,7 @@ mod silent_message_toggle;
 mod silent_typing;
 mod text_replace;
 mod translate;
+pub mod ui_plugins;
 mod unindent;
 
 pub use anonymise_file_names::AnonymiseFileNames;
@@ -23,6 +24,7 @@ pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
+pub use ui_plugins::{CallTimer, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator};
 pub use unindent::Unindent;
 
 use crate::Plugin;
@@ -40,5 +42,9 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ReverseImageSearch),
         Box::new(Translate),
         Box::new(SilentMessageToggle),
+        Box::new(ReadAllNotificationsButton),
+        Box::new(ShowMeYourName),
+        Box::new(TypingIndicator),
+        Box::new(CallTimer),
     ]
 }
