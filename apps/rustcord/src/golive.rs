@@ -102,6 +102,8 @@ pub struct Watching {
     pub muted: bool,
     /// The volume last given to the player (after mute and attenuation).
     applied: f32,
+    /// "Pop Out Stream": playing in a window of its own.
+    pub popped: bool,
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
@@ -134,6 +136,8 @@ struct StreamCell {
     close: bool,
     menu_at: Option<egui::Pos2>,
     toggle_mute: bool,
+    /// Clicked while it plays in its own window: back into the call.
+    pop_in: bool,
 }
 
 /// The "Screen Share" picker: monitors and windows with thumbnails, quality, audio.
@@ -365,6 +369,7 @@ impl RustCord {
             volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v / 100.0),
             muted: false,
             applied: -1.0,
+            popped: false,
             fullscreen: false,
             viewers: Vec::new(),
         });
@@ -722,6 +727,9 @@ impl RustCord {
         if cell.toggle_mute {
             self.toggle_watch_mute(focused);
         }
+        if cell.pop_in {
+            self.toggle_popout(focused);
+        }
         Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
     }
 
@@ -732,6 +740,16 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
+        if w.popped {
+            // It plays in its own window: say so here; a click brings it back.
+            let resp = ui.interact(rect, egui::Id::new(("watch_popped", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 12.0, Color32::BLACK);
+            p.text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "This stream is popped out", FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+            p.text(rect.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, "Click to bring it back", FontId::proportional(13.0), Color32::from_gray(170));
+            out.pop_in = resp.clicked();
+            return out;
+        }
         let (size, tex, channel, muted) = (w.size, w.frame.clone(), w.channel, w.muted);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -898,6 +916,58 @@ impl RustCord {
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         let tag = w.frame.is_some().then(|| quality_tag(if stats.height > 0 { stats.height } else { w.size.1 }, stats.fps));
         Some((tag, w.muted))
+    }
+
+    /// Discord's "Pop Out Stream": `streamer`'s stream in a window of its own
+    /// (watching it first if you aren't), or back into the call.
+    pub fn toggle_popout(&mut self, streamer: Id) {
+        if !self.watching.iter().any(|w| w.streamer == streamer) {
+            self.watch_stream_also(streamer);
+        }
+        if self.watching.iter().any(|w| w.streamer == streamer && w.fullscreen) {
+            self.toggle_watch_fullscreen(streamer);
+        }
+        if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            w.popped = !w.popped;
+        }
+    }
+
+    /// Popped-out streams, each in a window of its own (closing it brings the
+    /// stream back into the call). Runs every frame, whatever is on screen.
+    pub fn stream_popouts_ui(&mut self, ctx: &egui::Context) {
+        if !self.watching.iter().any(|w| w.popped) {
+            return;
+        }
+        self.refresh_frames(ctx);
+        let mut back = Vec::new();
+        for w in self.watching.iter().filter(|w| w.popped) {
+            let gid = self.store.channels.get(&w.channel).and_then(|c| c.guild_id);
+            let name = self.store.nick_in(gid, Some(w.channel), w.streamer).or_else(|| self.store.users.get(&w.streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
+            let (tex, size, streamer) = (w.frame.clone(), w.size, w.streamer);
+            let builder = egui::ViewportBuilder::default().with_title(format!("{name} — Stream")).with_inner_size([960.0, 540.0]).with_min_inner_size([320.0, 180.0]);
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("stream_popout", streamer.0)), builder, |ctx, _| {
+                egui::CentralPanel::default().frame(Frame::none().fill(Color32::BLACK)).show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    match &tex {
+                        Some(tex) => {
+                            let video = fit(rect, size.0 as f32, size.1 as f32);
+                            egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
+                        }
+                        None => crate::ui::interactions::loading_dots(ui, rect.center(), Color32::from_gray(190)),
+                    }
+                });
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    back.push(streamer);
+                }
+            });
+        }
+        for s in back {
+            if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == s) {
+                w.popped = false;
+            }
+        }
+        // New pictures arrive on their own clock.
+        ctx.request_repaint_after(Duration::from_millis(16));
     }
 
     /// Mute (or unmute) `streamer`'s stream for you.

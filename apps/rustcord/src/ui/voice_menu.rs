@@ -92,6 +92,7 @@ enum Act {
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
     StreamMute(Id),
+    PopOut(Id),
     StreamAttenuation,
     AttenuationStrength(f32, bool),
     StreamFullscreen(Id),
@@ -397,6 +398,7 @@ impl RustCord {
         };
         let fullscreen = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_fullscreen(s));
         let stream_muted = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_muted(s));
+        let popped = matches!(kind, VoiceMenuKind::Stream(s) if self.watching.iter().any(|w| w.streamer == s && w.popped));
         let (show_own_camera, grid) = (self.voice_ui.prefs.show_own_camera, self.golive_ui.stream_grid);
         let previews = self.voice_ui.prefs.show_message_previews;
         let (attenuate, mut strength) = (self.voice_ui.prefs.stream_attenuation, self.voice_ui.prefs.stream_attenuation_strength);
@@ -550,6 +552,10 @@ impl RustCord {
                             if item_row(ui, &t, Some(crate::golive::SCREEN), "Watch Stream", false).clicked() {
                                 acts.push(Act::WatchStream(streamer));
                             }
+                            separator(ui, &t);
+                            if item_row(ui, &t, Some(icon::OPEN_EXTERNAL), "Pop Out Stream", false).clicked() {
+                                acts.push(Act::PopOut(streamer));
+                            }
                         }
                         VoiceMenuKind::Stream(streamer) => {
                             // Discord's order: Stop Watching; Mute and Stream Volume; the
@@ -567,6 +573,9 @@ impl RustCord {
                                 acts.push(Act::StreamVolume(streamer, v, done));
                             }
                             separator(ui, &t);
+                            if item_row(ui, &t, Some(icon::OPEN_EXTERNAL), if popped { "Pop In Stream" } else { "Pop Out Stream" }, false).clicked() {
+                                acts.push(Act::PopOut(streamer));
+                            }
                             if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
                                 acts.push(Act::StreamFullscreen(streamer));
                             }
@@ -790,6 +799,7 @@ impl RustCord {
                 Act::UserVolume(uid, v, done) => self.set_user_volume(uid, v, done),
                 Act::StreamVolume(uid, v, done) => self.set_watch_volume(uid, v / 100.0, done),
                 Act::StreamMute(uid) => self.toggle_watch_mute(uid),
+                Act::PopOut(uid) => self.toggle_popout(uid),
                 Act::StreamAttenuation => {
                     self.voice_ui.prefs.stream_attenuation = !self.voice_ui.prefs.stream_attenuation;
                     self.voice_ui.changed();
