@@ -41,6 +41,8 @@ pub enum VoiceMenuKind {
     User(Id, Id),
     /// Right-click on the stream you're watching (its streamer).
     Stream(Id),
+    /// "Options" on a stream you aren't watching (its streamer).
+    StreamOffer(Id),
     /// The channel header's bell: mute the channel, its notification level.
     Notify(Id),
 }
@@ -401,7 +403,7 @@ impl RustCord {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
             VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
-            VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
+            VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) | VoiceMenuKind::StreamOffer(_) => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
         };
         let notify_state = match kind {
@@ -537,6 +539,11 @@ impl RustCord {
                             separator(ui, &t);
                             if item_row(ui, &t, Some(icon::SETTINGS), "Voice & Video Settings", false).clicked() {
                                 acts.push(Act::Settings);
+                            }
+                        }
+                        VoiceMenuKind::StreamOffer(streamer) => {
+                            if item_row(ui, &t, Some(crate::golive::SCREEN), "Watch Stream", false).clicked() {
+                                acts.push(Act::WatchStream(streamer));
                             }
                         }
                         VoiceMenuKind::Stream(streamer) => {
