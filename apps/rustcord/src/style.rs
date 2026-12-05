@@ -869,11 +869,15 @@ pub fn install_fonts(ctx: &egui::Context) {
             // they show as boxes. The files are mapped, not read: only the
             // pages a lookup touches are loaded, and those stay Windows' file
             // cache rather than RustCord's own memory (a font's hinter is only
-            // made once it draws a glyph). Yu Gothic covers Japanese and most
-            // Chinese characters; the fonts after Malgun (Korean) are asked,
-            // in this order, for whatever the ones before them lack.
+            // made once it draws a glyph). Yu Gothic covers Japanese and part of
+            // Chinese; the fonts after Malgun (Korean) are asked, in this order,
+            // for whatever the ones before them lack.
             ("yu-gothic", "YuGothR.ttc", false),
             ("malgun", "malgun.ttf", false),
+            // The Chinese characters Yu Gothic lacks (7,945 of the common ones,
+            // Simplified like 们 这 and Traditional alike) and bopomofo: Microsoft
+            // YaHei has every one that Microsoft JhengHei has, and more.
+            ("microsoft-yahei", "msyh.ttc", false),
             // Yi (꒰ ꒱ ꒷) and ﹏.
             ("microsoft-yi-baiti", "msyi.ttf", false),
             // Canadian syllabics (ᐢ ᐟ ᘏ) and Cherokee.
