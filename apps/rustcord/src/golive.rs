@@ -98,6 +98,10 @@ pub struct Watching {
     seq: u64,
     pub size: (u32, u32),
     pub volume: f32,
+    /// Muted for you (the stream's "Mute"); its volume stays for unmuting.
+    pub muted: bool,
+    /// The volume last given to the player (after mute and attenuation).
+    applied: f32,
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
@@ -129,6 +133,7 @@ struct StreamCell {
     double_clicked: bool,
     close: bool,
     menu_at: Option<egui::Pos2>,
+    toggle_mute: bool,
 }
 
 /// The "Screen Share" picker: monitors and windows with thumbnails, quality, audio.
@@ -172,6 +177,28 @@ fn fit(outer: Rect, w: f32, h: f32) -> Rect {
 }
 
 /// Discord's red "LIVE" pill; returns its width.
+/// How loud a stream plays (0–1 of its volume) with Stream Attenuation:
+/// lowered by `strength` percent while people talk.
+fn attenuation(talking: bool, strength: f32) -> f32 {
+    if talking {
+        1.0 - strength.clamp(0.0, 100.0) / 100.0
+    } else {
+        1.0
+    }
+}
+
+/// Discord's quality tag on a stream, "720P 60FPS": the picture's height and
+/// its frame rate, measured here, as the nearest of Discord's 15 / 30 / 60.
+fn quality_tag(height: u32, fps: f32) -> String {
+    let fps = match fps {
+        f if f >= 45.0 => 60,
+        f if f >= 20.0 => 30,
+        f if f > 0.0 => 15,
+        _ => return format!("{height}P"),
+    };
+    format!("{height}P {fps}FPS")
+}
+
 pub fn paint_live(p: &egui::Painter, left_center: egui::Pos2, size: f32) -> f32 {
     let font = FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
     let g = p.layout_no_wrap("LIVE".into(), font, Color32::WHITE);
@@ -316,6 +343,8 @@ impl RustCord {
             seq: 0,
             size: (16, 9),
             volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v / 100.0),
+            muted: false,
+            applied: -1.0,
             fullscreen: false,
             viewers: Vec::new(),
         });
@@ -500,6 +529,7 @@ impl RustCord {
             (_, Some(h)) => match self.watching.iter_mut().find(|w| w.gen == gen) {
                 Some(w) => {
                     h.set_volume(w.volume);
+                    w.applied = w.volume;
                     w.handle = Some(h);
                 }
                 None => h.stop(),
@@ -595,6 +625,7 @@ impl RustCord {
 
     /// Fresh pixels for the textures that are on screen.
     fn refresh_frames(&mut self, ctx: &egui::Context) {
+        self.apply_stream_volumes();
         for w in self.watching.iter_mut() {
             if let Some(f) = w.handle.as_ref().and_then(|h| h.latest_frame()).filter(|f| f.seq != w.seq) {
                 w.seq = f.seq;
@@ -666,6 +697,9 @@ impl RustCord {
         if let Some(at) = cell.menu_at {
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::Stream(focused), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
+        if cell.toggle_mute {
+            self.toggle_watch_mute(focused);
+        }
         Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
     }
 
@@ -676,7 +710,7 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
-        let (connected, size, tex, channel) = (w.connected, w.size, w.frame.clone(), w.channel);
+        let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.clone(), w.channel, w.muted);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hovered = ui.rect_contains_pointer(rect);
@@ -741,6 +775,40 @@ impl RustCord {
                 out.close = r.on_hover_text("Stop Watching").clicked();
             }
         }
+        if tex.is_some() && !small {
+            // Discord's quality tag and LIVE, top-right (where the close button
+            // goes while the pointer is on one of several streams).
+            if !(several && hovered) {
+                let h = if stats.height > 0 { stats.height } else { size.1 };
+                let g = p.layout_no_wrap(quality_tag(h, stats.fps), bold(11.0), Color32::WHITE);
+                let live_w = p.layout_no_wrap("LIVE".into(), bold(11.0), Color32::WHITE).size().x + 10.0;
+                let (y, live_x) = (rect.top() + 20.0, rect.right() - 12.0 - live_w);
+                paint_live(&p, pos2(live_x, y), 11.0);
+                let tag = Rect::from_min_size(pos2(live_x - 4.0 - g.size().x - 12.0, y - g.size().y / 2.0 - 2.0), g.size() + vec2(12.0, 4.0));
+                p.rect_filled(tag, 4.0, Color32::from_black_alpha(170));
+                p.galley(tag.min + vec2(6.0, 2.0), g, Color32::WHITE);
+            }
+            // "Options" and Mute / Unmute, bottom-right, while the pointer is on it.
+            if hovered {
+                let mute = Rect::from_min_size(rect.right_bottom() - vec2(12.0 + 32.0, 12.0 + 32.0), vec2(32.0, 32.0));
+                let more = mute.translate(vec2(-40.0, 0.0));
+                for (b, glyph, tip, id) in [
+                    (more, crate::style::icon::MORE, "Options", "watch_options"),
+                    (mute, if muted { "\u{E74F}" } else { crate::style::icon::SPEAK }, if muted { "Unmute" } else { "Mute" }, "watch_mute"),
+                ] {
+                    let r = ui.interact(b, egui::Id::new((id, streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+                    p.rect_filled(b, 8.0, Color32::from_black_alpha(if r.hovered() { 220 } else { 170 }));
+                    p.text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), Color32::WHITE);
+                    if r.clicked() {
+                        if id == "watch_mute" {
+                            out.toggle_mute = true;
+                        } else {
+                            out.menu_at = Some(b.left_top());
+                        }
+                    }
+                }
+            }
+        }
         // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
         out.double_clicked = resp.double_clicked();
         if resp.secondary_clicked() {
@@ -767,9 +835,7 @@ impl RustCord {
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
         w.volume = v.clamp(0.0, 2.0);
-        if let Some(h) = &w.handle {
-            h.set_volume(w.volume);
-        }
+        // (Given to the player by `apply_stream_volumes`, with mute and attenuation.)
         let percent = w.volume * 100.0;
         let volumes = &mut self.voice_ui.prefs.stream_volumes;
         if (percent - 100.0).abs() < 0.5 {
@@ -780,6 +846,35 @@ impl RustCord {
         if save {
             self.voice_ui.changed();
         }
+    }
+
+    /// Each stream as you hear it: its volume, nothing while muted, and lower
+    /// while people in the call talk ("Stream Attenuation", like Discord).
+    fn apply_stream_volumes(&mut self) {
+        let prefs = &self.voice_ui.prefs;
+        let talking = prefs.stream_attenuation && self.voice.as_ref().is_some_and(|v| !v.speaking.is_empty());
+        let factor = attenuation(talking, prefs.stream_attenuation_strength);
+        for w in self.watching.iter_mut() {
+            let v = if w.muted { 0.0 } else { w.volume * factor };
+            if (v - w.applied).abs() > 0.001 {
+                if let Some(h) = &w.handle {
+                    h.set_volume(v);
+                    w.applied = v;
+                }
+            }
+        }
+    }
+
+    /// Mute (or unmute) `streamer`'s stream for you.
+    pub fn toggle_watch_mute(&mut self, streamer: Id) {
+        if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            w.muted = !w.muted;
+        }
+    }
+
+    /// Whether `streamer`'s stream is muted for you.
+    pub fn watch_muted(&self, streamer: Id) -> bool {
+        self.watching.iter().any(|w| w.streamer == streamer && w.muted)
     }
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
@@ -1206,5 +1301,26 @@ mod tests {
         let stats = voice::StreamStats { codec: "H264", width: 2560, height: 1440, fps: 58.7, ..Default::default() };
         assert_eq!(RustCord::quality_label(&stats).as_deref(), Some("1440p 60FPS"));
         assert!(RustCord::quality_label(&voice::StreamStats::default()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod stream_tag_tests {
+    use super::*;
+
+    #[test]
+    fn the_quality_tag_reads_like_discords() {
+        assert_eq!(quality_tag(720, 59.4), "720P 60FPS");
+        assert_eq!(quality_tag(1080, 29.0), "1080P 30FPS");
+        assert_eq!(quality_tag(480, 12.0), "480P 15FPS");
+        assert_eq!(quality_tag(1440, 0.0), "1440P");
+    }
+
+    #[test]
+    fn attenuation_lowers_a_stream_only_while_people_talk() {
+        assert_eq!(attenuation(false, 50.0), 1.0);
+        assert_eq!(attenuation(true, 50.0), 0.5);
+        assert_eq!(attenuation(true, 100.0), 0.0);
+        assert_eq!(attenuation(true, 250.0), 0.0);
     }
 }

@@ -318,7 +318,8 @@ impl RustCord {
         let mut tiles = self.call_tile_data(channel, gid);
         let ctx = ui.ctx().clone();
         // Your tile shows your stream, else your camera.
-        let own = self.own_stream_texture(&ctx).or_else(|| self.camera_texture(&ctx));
+        // ("Show My Own Camera" off: your tile shows your avatar instead.)
+        let own = self.own_stream_texture(&ctx).or_else(|| self.voice_ui.prefs.show_own_camera.then(|| self.camera_texture(&ctx)).flatten());
         // The streams you watch play in their tiles, but for the one on the stage.
         let on_stage = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
         let watched: Vec<(Id, Option<egui::TextureHandle>)> =

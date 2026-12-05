@@ -194,6 +194,12 @@ pub struct VoicePrefs {
     pub local_mutes: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
+    /// Call view "Show My Own Camera": your camera in your own tile.
+    pub show_own_camera: bool,
+    /// "Stream Attenuation": streams you watch play quieter while people in
+    /// the call talk, by `stream_attenuation_strength` (0–100 %), like Discord.
+    pub stream_attenuation: bool,
+    pub stream_attenuation_strength: f32,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
     /// How often you played each sound (the picker's "Frequently Used").
@@ -233,6 +239,9 @@ impl Default for VoicePrefs {
             stream_volumes: Default::default(),
             local_mutes: Default::default(),
             show_non_video: true,
+            show_own_camera: true,
+            stream_attenuation: true,
+            stream_attenuation_strength: 50.0,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
             push_to_talk: false,
