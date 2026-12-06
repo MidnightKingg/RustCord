@@ -458,6 +458,8 @@ pub struct RustCord {
     hwnd: isize,
     badge: crate::tray::Badge,
     badge_at: Option<Instant>,
+    /// The window had a taskbar button when the badge was last looked at.
+    badge_button: bool,
     /// Where the last Windows notification came from (clicking it goes there).
     notified: Option<(Option<Id>, Id)>,
     /// Windows' light / dark mode, looked at every few seconds while followed.
@@ -810,6 +812,7 @@ impl RustCord {
             hwnd: 0,
             badge: crate::tray::Badge::None,
             badge_at: None,
+            badge_button: false,
             notified: None,
             device_theme_at: None,
             tray,
@@ -3510,7 +3513,13 @@ impl RustCord {
                 Badge::None
             }
         };
-        if badge != self.badge {
+        // Windows drops the badge when there's no button for it: set on the
+        // first frame (the window isn't shown yet), in the tray, or when
+        // Explorer restarts. It's set again once the button is back.
+        let button = crate::tray::has_taskbar_button(self.hwnd);
+        let dropped = (button && !self.badge_button) || crate::tray::taskbar_restarted();
+        self.badge_button = button;
+        if button && (badge != self.badge || dropped) {
             self.badge = badge;
             crate::tray::set_badge(self.hwnd, badge);
         }

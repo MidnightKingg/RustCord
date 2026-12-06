@@ -31,7 +31,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, is_foreground, notify, others_running, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -59,6 +59,15 @@ pub fn set_window_icons(_: isize) {}
 pub fn notify(_: &str, _: &str) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
+/// (Elsewhere the badge has nothing to lose it.)
+#[cfg(not(windows))]
+pub fn has_taskbar_button(_: isize) -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn taskbar_restarted() -> bool {
+    false
+}
 
 /// macOS: the badge on RustCord's Dock icon, as Discord's app shows it: the
 /// mention count, or a dot for unread messages.
@@ -276,6 +285,8 @@ mod win {
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
     static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
+    /// Explorer restarted since [`taskbar_restarted`] last asked (the badge went with it).
+    static TASKBAR_RESTARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// What another RustCord program (a second launch, the installer) sends
     /// this window to have RustCord quit as the tray menu's Quit does, with
     /// its settings saved; the answer 1 means it is quitting (versions before
@@ -568,6 +579,19 @@ mod win {
         }
     }
 
+    /// Does the window have a taskbar button now (shown, maybe minimized)?
+    /// Not before it's first shown, nor while it's in the tray: a badge set
+    /// then is dropped.
+    pub fn has_taskbar_button(hwnd: isize) -> bool {
+        // SAFETY: a plain query on RustCord's own window.
+        hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0
+    }
+
+    /// Whether Explorer restarted since this was last asked.
+    pub fn taskbar_restarted() -> bool {
+        TASKBAR_RESTARTED.swap(false, Ordering::AcqRel)
+    }
+
     /// Put the badge on RustCord's taskbar button (call from the UI thread).
     pub fn set_badge(hwnd: isize, badge: super::Badge) {
         use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -769,9 +793,10 @@ mod win {
                 send(TrayAction::Quit);
                 1
             }
-            // Explorer restarted: the icon has to be added again.
+            // Explorer restarted: the icon has to be added again, and the badge set again.
             m if m != 0 && m as isize == TASKBAR_CREATED.load(Ordering::Relaxed) => {
                 add_icon(hwnd);
+                TASKBAR_RESTARTED.store(true, Ordering::Release);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
