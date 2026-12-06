@@ -1865,6 +1865,11 @@ impl RustCord {
             "MESSAGE_POLL_VOTE_REMOVE" => self.store.poll_vote_event(false, &d),
             "MESSAGE_REACTION_ADD_MANY" | "MESSAGE_POLL_VOTE_ADD_MANY" => self.store.add_many(name, &d),
             "PASSIVE_UPDATE_V2" => self.store.passive_update(&d),
+            "GUILD_SCHEDULED_EVENT_CREATE"
+            | "GUILD_SCHEDULED_EVENT_UPDATE"
+            | "GUILD_SCHEDULED_EVENT_DELETE"
+            | "GUILD_SCHEDULED_EVENT_USER_ADD"
+            | "GUILD_SCHEDULED_EVENT_USER_REMOVE" => self.scheduled_event_changed(&d),
             "GUILD_CREATE" => {
                 self.store.upsert_guild(&d);
             }

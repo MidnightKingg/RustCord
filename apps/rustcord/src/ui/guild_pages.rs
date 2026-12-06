@@ -8,7 +8,7 @@ use super::paint_avatar;
 use crate::app::RustCord;
 use crate::store::Store;
 use crate::style::{icon, icon_font, overlay, Theme};
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use discord::model::{channel_kind, permissions, Guild, Id, Role, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, ComboBox, FontId, Frame, Key, Margin, Order, Pos2, Rect, Response,
@@ -62,6 +62,8 @@ pub struct GuildPages {
     pub boosts: super::boosts::BoostsState,
     /// Positions before a drag-and-drop reorder, put back if Discord refuses it.
     pub reorder_undo: Vec<(Id, i32, Option<Id>)>,
+    /// Live events whose channel-list card you closed (this session).
+    pub dismissed_events: std::collections::HashSet<Id>,
 }
 
 /// The Events popup (and its Create Event steps).
@@ -69,6 +71,12 @@ pub struct EventsPopup {
     pub guild: Id,
     pub opened_frame: u64,
     pub create: Option<EventDraft>,
+    /// Event Details for this event, in place of the list.
+    pub detail: Option<Id>,
+    /// Event Details' tab: 0 Event Info, 1 Interested.
+    pub tab: u8,
+    /// A card's "…" menu: the event, and where it opens.
+    pub menu: Option<(Id, Pos2)>,
 }
 
 /// Discord's Create Event flow: Location → Event Info → Review.
@@ -228,6 +236,12 @@ pub struct MemberRow {
 /// A scheduled event, as the Events popup shows it.
 #[derive(Clone, Default)]
 struct EventCard {
+    id: Option<Id>,
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    /// Discord's entity type: 1 stage, 2 voice, 3 somewhere else.
+    kind: u64,
+    creator: Option<User>,
     name: String,
     description: String,
     when: String,
@@ -611,6 +625,11 @@ fn parse_events(v: &Value, store: &Store) -> Vec<EventCard> {
                 _ => None,
             };
             let card = EventCard {
+                id: Id::from_value(&e["id"]),
+                start,
+                end: e["scheduled_end_time"].as_str().and_then(parse_time),
+                kind,
+                creator: User::deserialize(&e["creator"]).ok().filter(|u| u.id.0 != 0),
                 name: e["name"].as_str().unwrap_or_default().to_string(),
                 description: e["description"].as_str().unwrap_or_default().to_string(),
                 when: start.map(event_when).unwrap_or_default(),
@@ -628,56 +647,261 @@ fn parse_events(v: &Value, store: &Store) -> Vec<EventCard> {
     list.into_iter().map(|(_, _, c)| c).collect()
 }
 
-/// An event card (list and Create Event's review step).
-fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32) {
-    Frame::none()
-        .fill(t.bg_secondary)
-        .rounding(10.0)
-        .stroke(Stroke::new(1.0_f32, t.border_subtle))
-        .inner_margin(Margin::same(16.0))
-        .show(ui, |ui| {
-            ui.set_width(width - 32.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if let Some(img) = &e.image {
-                let (r, _) = ui.allocate_exact_size(vec2(width - 32.0, 140.0), Sense::hover());
-                super::paint_cover(ui, r, img, Rounding::same(6.0));
-                ui.add_space(12.0);
+/// Discord's card for a live event at the top of the channel list:
+/// Happening Now, the name and where, and Event Details. Some(true): Event
+/// Details; Some(false): closed.
+fn live_event_card(ui: &mut Ui, t: &Theme, e: &EventCard) -> Option<bool> {
+    let mut out = None;
+    let w = ui.available_width();
+    Frame::none().inner_margin(Margin { left: 16.0, right: 12.0, top: 10.0, bottom: 14.0 }).show(ui, |ui| {
+        let iw = w - 28.0;
+        ui.set_width(iw);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
+            ui.painter().circle_filled(pos2(r.left() + 4.0, r.center().y), 4.0, GREEN);
+            ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, "Happening Now", strong(12.0), GREEN);
+            if close_button(ui, t, pos2(r.right() - 10.0, r.center().y), "live_event_card") {
+                out = Some(false);
             }
-            // When, and how many are interested.
-            let (r, _) = ui.allocate_exact_size(vec2(width - 32.0, 20.0), Sense::hover());
-            if e.live {
-                ui.painter().circle_filled(pos2(r.left() + 5.0, r.center().y), 4.0, GREEN);
-                ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, "Happening now", strong(13.0), GREEN);
-            } else {
-                ui.painter().text(pos2(r.left() + 7.0, r.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(13.0), t.text_muted);
-                ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, &e.when, strong(13.0), t.text_muted);
-            }
-            if let Some(n) = e.interested {
-                let g = ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, n.to_string(), strong(13.0), t.text_muted);
-                ui.painter().text(pos2(g.left() - 10.0, r.center().y), Align2::CENTER_CENTER, icon::PEOPLE, icon_font(13.0), t.text_muted);
-            }
-            ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(&e.name).font(strong(18.0)).color(t.header_primary)).wrap());
-            if !e.description.trim().is_empty() {
-                ui.add_space(6.0);
-                let text: String = if e.description.chars().count() > 320 {
-                    format!("{}…", e.description.chars().take(320).collect::<String>())
-                } else {
-                    e.description.clone()
-                };
-                ui.add(egui::Label::new(RichText::new(text).size(14.0).color(t.text_normal)).wrap());
-            }
+            ui.add_space(4.0);
+            let (r, _) = ui.allocate_exact_size(vec2(iw, 26.0), Sense::hover());
+            let font = strong(16.0);
+            let name = super::elide_text_emoji(ui, &e.name, &font, iw);
+            ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, name, font, t.header_primary);
             if !e.place.is_empty() {
-                ui.add_space(12.0);
-                let y = ui.cursor().top();
-                ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
-                ui.add_space(10.0);
-                let (r, _) = ui.allocate_exact_size(vec2(width - 32.0, 20.0), Sense::hover());
-                ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::CENTER_CENTER, e.place_glyph, icon_font(14.0), t.interactive_normal);
-                let painter = ui.painter_at(r);
-                painter.text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &e.place, FontId::proportional(14.0), t.interactive_normal);
+                let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
+                place_icon(ui.painter(), e, pos2(r.left() + 7.0, r.center().y), 14.0, t.text_muted, t.bg_secondary);
+                let font = FontId::proportional(13.0);
+                let place = super::elide_text_emoji(ui, &e.place, &font, iw - 22.0);
+                ui.painter().text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, place, font, if e.kind == 3 { t.text_link } else { t.text_muted });
+            }
+            ui.add_space(10.0);
+            let (b, resp) = ui.allocate_exact_size(vec2(iw, 32.0), Sense::click());
+            ui.painter().rect_filled(b, 8.0, if resp.hovered() { GREEN.lerp_to_gamma(Color32::BLACK, 0.15) } else { GREEN });
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, "Event Details", strong(14.0), Color32::WHITE);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                out = Some(true);
             }
         });
+    });
+    out
+}
+
+/// Where an event is: its channel's glyph, or for one somewhere else
+/// Discord's location marker (a teardrop with a hole), `h` tall.
+fn place_icon(painter: &egui::Painter, e: &EventCard, c: Pos2, h: f32, color: Color32, bg: Color32) {
+    if e.kind != 3 {
+        painter.text(c, Align2::CENTER_CENTER, e.place_glyph, icon_font(h * 0.95), color);
+        return;
+    }
+    let r = h * 0.34;
+    let top = pos2(c.x, c.y - h * 0.5 + r);
+    painter.circle_filled(top, r, color);
+    // The sides leave the circle about 37° below its middle.
+    let side = vec2(r * 0.8, r * 0.6);
+    painter.add(egui::Shape::convex_polygon(vec![top + vec2(-side.x, side.y), top + side, pos2(c.x, c.y + h * 0.5)], color, Stroke::NONE));
+    painter.circle_filled(top, r * 0.42, bg);
+}
+
+/// What an event card's buttons asked for.
+enum CardAct {
+    CopyLink(Id),
+    /// Start (2) or end (3) the event.
+    Status(Id, u8),
+    Open(String),
+    /// Event Details (a click on the card).
+    Details(Id),
+    /// The "…" menu, opening at this point.
+    More(Id, Pos2),
+}
+
+/// "1 Event", "3 Events", or "Events" before they're in.
+fn events_label(v: Option<&Result<Value, String>>) -> String {
+    match v {
+        Some(Ok(v)) => match v.as_array().map(|a| a.iter().filter(|e| matches!(e["status"].as_u64(), Some(1 | 2))).count()).unwrap_or(0) {
+            0 => "Events".to_string(),
+            1 => "1 Event".to_string(),
+            n => format!("{n} Events", n = n),
+        },
+        _ => "Events".to_string(),
+    }
+}
+
+/// "1st", "2nd", "11th", "23rd": a day of the month as Discord writes it.
+fn ordinal(day: u32) -> String {
+    let suffix = match (day % 10, day % 100) {
+        (1, n) if n != 11 => "st",
+        (2, n) if n != 12 => "nd",
+        (3, n) if n != 13 => "rd",
+        _ => "th",
+    };
+    format!("{day}{suffix}")
+}
+
+/// An event's date as Discord's Event Details writes it: "Sat Dec 4th, 2027
+/// · 11:45 PM", the year only when it isn't this one.
+fn event_date(at: DateTime<Utc>) -> String {
+    let l = at.with_timezone(&Local);
+    let year = if l.year() == Local::now().year() { String::new() } else { format!(", {}", l.year()) };
+    let time = l.format(if super::hour24() { "%H:%M" } else { "%-I:%M %p" });
+    format!("{} {}{year} · {time}", l.format("%a %b"), ordinal(l.day()))
+}
+
+/// A button of an event's, `h` tall and right-aligned at `right`: the x
+/// left of it, and whether it was clicked. No label: a square "…".
+#[allow(clippy::too_many_arguments)]
+fn card_button(ui: &mut Ui, t: &Theme, right: f32, cy: f32, h: f32, glyph: Option<&str>, label: &str, id: egui::Id) -> (f32, Response) {
+    let font = crate::style::medium(if h > 34.0 { 15.0 } else { 13.5 });
+    let g = (!label.is_empty()).then(|| ui.painter().layout_no_wrap(label.to_string(), font, t.header_primary));
+    let w = match &g {
+        Some(g) => g.size().x + 24.0 + if glyph.is_some() { 22.0 } else { 0.0 },
+        None => h,
+    };
+    let r = Rect::from_min_max(pos2(right - w, cy - h / 2.0), pos2(right, cy + h / 2.0));
+    let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().rect_filled(r, 8.0, overlay(if resp.hovered() { 0.16 } else { 0.1 }));
+    match (g, glyph) {
+        (None, gl) => {
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, gl.unwrap_or(icon::MORE), icon_font(h * 0.5), t.header_primary);
+        }
+        (Some(g), gl) => {
+            let mut x = r.left() + 12.0;
+            if let Some(gl) = gl {
+                ui.painter().text(pos2(x + 8.0, cy), Align2::CENTER_CENTER, gl, icon_font(15.0), t.header_primary);
+                x += 22.0;
+            }
+            ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, t.header_primary);
+        }
+    }
+    (r.left() - 8.0, resp)
+}
+
+/// An event's buttons from `right` leftwards: Start / End Event for whoever
+/// may manage it, Copy Link, "…". The x left of them.
+#[allow(clippy::too_many_arguments)]
+fn event_buttons(ui: &mut Ui, t: &Theme, e: &EventCard, id: Id, right: f32, cy: f32, h: f32, manage: bool, act: &mut Option<CardAct>) -> f32 {
+    let mut right = right;
+    if manage {
+        let (label, status) = if e.live { ("End Event", 3) } else { ("Start Event", 2) };
+        let (next, resp) = card_button(ui, t, right, cy, h, None, label, egui::Id::new(("event_status", id, h as u32)));
+        if resp.clicked() {
+            *act = Some(CardAct::Status(id, status));
+        }
+        right = next;
+    }
+    let (next, resp) = card_button(ui, t, right, cy, h, Some(icon::LINK), "Copy Link", egui::Id::new(("event_link", id, h as u32)));
+    if resp.clicked() {
+        *act = Some(CardAct::CopyLink(id));
+    }
+    let (next, resp) = card_button(ui, t, next, cy, h, None, "", egui::Id::new(("event_more", id, h as u32)));
+    if resp.clicked() {
+        *act = Some(CardAct::More(id, resp.rect.left_bottom() + vec2(0.0, 6.0)));
+    }
+    next
+}
+
+/// Where an event is, after its icon: a link you can open for one somewhere
+/// else. Drawn from `x` to `right` on the line at `cy`.
+#[allow(clippy::too_many_arguments)]
+fn event_place(ui: &mut Ui, t: &Theme, e: &EventCard, x: f32, right: f32, cy: f32, font: FontId, act: &mut Option<CardAct>) {
+    let shown = super::elide_text_emoji(ui, &e.place, &font, (right - x).max(0.0));
+    let link = e.kind == 3 && (e.place.starts_with("https://") || e.place.starts_with("http://"));
+    let g = ui.painter().layout_no_wrap(shown.to_string(), font, if link { t.text_link } else { t.text_normal });
+    let at = Rect::from_min_size(pos2(x, cy - g.size().y / 2.0), g.size());
+    if link {
+        let lr = ui.interact(at, egui::Id::new(("event_place", e.id, x as u32)), Sense::click());
+        if lr.hovered() {
+            ui.painter().hline(at.x_range(), at.bottom(), Stroke::new(1.0_f32, t.text_link));
+        }
+        if lr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&e.place).clicked() {
+            *act = Some(CardAct::Open(e.place.clone()));
+        }
+    }
+    ui.painter().galley(at.min, g, t.text_link);
+}
+
+/// An event card as Discord's "1 Event" list draws it: the cover, then when
+/// (or Happening Now) with who made it and how many are interested, the
+/// name, and at the foot where it is, "…", Copy Link and Start / End Event
+/// (`manage`). A click elsewhere on it opens Event Details. Create Event's
+/// review shows it without the buttons.
+fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32, manage: bool) -> Option<CardAct> {
+    let mut act = None;
+    Frame::none().fill(t.bg_secondary).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).show(ui, |ui| {
+        ui.set_width(width);
+        // Down the card, whatever the caller's layout.
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let top = ui.cursor().top();
+            if let Some(img) = &e.image {
+                let (r, _) = ui.allocate_exact_size(vec2(width, (width * 0.217).round()), Sense::hover());
+                super::paint_cover(ui, r, img, Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 });
+            }
+            let iw = width - 36.0;
+            Frame::none().inner_margin(Margin { left: 18.0, right: 18.0, top: 16.0, bottom: 22.0 }).show(ui, |ui| {
+                ui.set_width(iw);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    // When (Happening Now in green), and who made it, how many are interested.
+                    let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
+                    let (text, c) = if e.live { ("Happening Now".to_string(), GREEN) } else { (e.when.clone(), t.text_muted) };
+                    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(16.0), c);
+                    ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, text, strong(13.0), c);
+                    let mut x = r.right();
+                    if let Some(n) = e.interested {
+                        let g = ui.painter().layout_no_wrap(n.to_string(), strong(12.5), t.text_normal);
+                        let pill = Rect::from_min_max(pos2(x - g.size().x - 30.0, r.top()), pos2(x, r.bottom()));
+                        ui.painter().rect_filled(pill, 10.0, Color32::from_black_alpha(80));
+                        ui.painter().text(pos2(pill.left() + 12.0, r.center().y), Align2::CENTER_CENTER, icon::PEOPLE, icon_font(12.0), t.text_normal);
+                        ui.painter().galley(pos2(pill.right() - 8.0 - g.size().x, r.center().y - g.size().y / 2.0), g, t.text_normal);
+                        x = pill.left() - 6.0;
+                    }
+                    if let Some(u) = &e.creator {
+                        let av = Rect::from_center_size(pos2(x - 9.0, r.center().y), vec2(18.0, 18.0));
+                        paint_avatar(ui, av, Some(u.avatar_or_default(64)), u.display_name());
+                    }
+                    ui.add_space(12.0);
+                    let g = ui.painter().layout(e.name.clone(), crate::style::medium(19.0), t.header_primary, iw);
+                    let (r, _) = ui.allocate_exact_size(vec2(iw, g.size().y), Sense::hover());
+                    ui.painter().galley(r.min, g, t.header_primary);
+                    if !e.description.trim().is_empty() {
+                        ui.add_space(6.0);
+                        let text: String = if e.description.chars().count() > 320 {
+                            format!("{}…", e.description.chars().take(320).collect::<String>())
+                        } else {
+                            e.description.clone()
+                        };
+                        ui.add(egui::Label::new(RichText::new(text).size(14.0).color(t.text_normal)).wrap());
+                    }
+                });
+            });
+            // The card above the foot opens Event Details (the foot's own
+            // buttons and link come after, so they keep their clicks).
+            if let Some(id) = e.id {
+                let body = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().left() + width, ui.cursor().top()));
+                if ui.interact(body, egui::Id::new(("event_open", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    act = Some(CardAct::Details(id));
+                }
+            }
+            if e.place.is_empty() && e.id.is_none() {
+                return;
+            }
+            // The foot: where, then "…", Copy Link and Start / End Event.
+            let (row, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
+            ui.painter().hline(row.x_range(), row.top() + 0.5, Stroke::new(1.0_f32, t.border_subtle));
+            let cy = row.center().y;
+            let right = match e.id {
+                Some(id) => event_buttons(ui, t, e, id, row.right() - 16.0, cy, 30.0, manage, &mut act),
+                None => row.right() - 16.0,
+            };
+            if !e.place.is_empty() {
+                place_icon(ui.painter(), e, pos2(row.left() + 26.0, cy), 16.0, t.interactive_normal, t.bg_secondary);
+                event_place(ui, t, e, row.left() + 41.0, right, cy, FontId::proportional(13.0), &mut act);
+            }
+        });
+    });
+    act
 }
 
 /// Body of POST /guilds/{id}/members-search (see the report for what is
@@ -864,11 +1088,34 @@ impl RustCord {
     pub fn open_events(&mut self, guild: Id, create: bool) {
         let can_create = self.store.has_perm(guild, MANAGE_EVENTS | CREATE_EVENTS);
         let draft = (create && can_create).then(|| self.new_event_draft(guild));
-        self.guild_pages.events = Some(EventsPopup { guild, opened_frame: self.ctx.cumulative_pass_nr(), create: draft });
+        self.guild_pages.events = Some(EventsPopup { guild, opened_frame: self.ctx.cumulative_pass_nr(), create: draft, detail: None, tab: 0, menu: None });
         self.server_menu = None;
         let tag = events_tag(guild);
         if !self.api_busy(&tag) {
             self.api(&tag, Method::GET, format!("/guilds/{guild}/scheduled-events?with_user_count=true"), None);
+        }
+    }
+
+    /// Discord said a server's event changed (made, started, ended, someone
+    /// interested): ask again for its events if RustCord has them, so "1
+    /// Event", Happening Now and the open list follow; and for who's
+    /// interested when that's what changed.
+    pub fn scheduled_event_changed(&mut self, d: &Value) {
+        let Some(gid) = Id::from_value(&d["guild_id"]) else { return };
+        if let Some(event) = Id::from_value(&d["guild_scheduled_event_id"]) {
+            self.api_results.remove(&format!("gp:event-users:{event}"));
+        }
+        let tag = events_tag(gid);
+        if self.api_result(&tag).is_some() && !self.api_busy(&tag) {
+            self.api(&tag, Method::GET, format!("/guilds/{gid}/scheduled-events?with_user_count=true"), None);
+        }
+    }
+
+    /// Event Details for one event (Discord's, from the channel list's card).
+    pub fn open_event_details(&mut self, guild: Id, event: Id) {
+        self.open_events(guild, false);
+        if let Some(p) = self.guild_pages.events.as_mut() {
+            p.detail = Some(event);
         }
     }
 
@@ -906,6 +1153,12 @@ impl RustCord {
     /// Top of a server's channel list: the rest of the banner, the Boost Goal
     /// bar and the Events / Server Shop / Members / Server Boosts rows.
     pub(super) fn guild_list_header(&mut self, ui: &mut Ui, gid: Id, t: &Theme, banner: Option<&str>) {
+        // Discord's client has a server's events from the start; RustCord asks once.
+        self.api_get_once(&events_tag(gid), format!("/guilds/{gid}/scheduled-events?with_user_count=true"));
+        let live = match self.api_result(&events_tag(gid)) {
+            Some(Ok(v)) => parse_events(v, &self.store).into_iter().find(|e| e.live && e.id.is_some_and(|id| !self.guild_pages.dismissed_events.contains(&id))),
+            _ => None,
+        };
         let Some(gs) = self.store.guilds.get(&gid) else { return };
         let (_, boosts) = boost_level(&gs.guild);
         let goal = super::boosts::boost_goal(&gs.guild);
@@ -925,6 +1178,18 @@ impl RustCord {
             }
         }
         let mut open: Option<Option<GuildPage>> = None;
+        let mut details = None;
+        if let Some(e) = &live {
+            match live_event_card(ui, t, e) {
+                Some(true) => details = e.id,
+                Some(false) => {
+                    if let Some(id) = e.id {
+                        self.guild_pages.dismissed_events.insert(id);
+                    }
+                }
+                None => {}
+            }
+        }
         if bar {
             // Discord: a 26 px pill 12 px in from both sides, then a divider.
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
@@ -939,14 +1204,7 @@ impl RustCord {
             ui.painter().hline((x.min + 16.0)..=(x.max - 16.0), y, Stroke::new(1.0_f32, t.border_subtle));
             ui.add_space(13.0);
         }
-        let events_label = match self.api_result(&events_tag(gid)) {
-            Some(Ok(v)) => match v.as_array().map(|a| a.iter().filter(|e| matches!(e["status"].as_u64(), Some(1 | 2))).count()).unwrap_or(0) {
-                0 => "Events".to_string(),
-                1 => "1 Event".to_string(),
-                n => format!("{n} Events"),
-            },
-            _ => "Events".to_string(),
-        };
+        let events_label = events_label(self.api_result(&events_tag(gid)));
         let shown = self.guild_pages.open.filter(|_| self.guild_page_active()).map(|(_, p, _)| p);
         let events_open = self.guild_pages.events.as_ref().is_some_and(|e| e.guild == gid);
         if header_row(ui, t, Some(G_CALENDAR), &events_label, events_open).clicked() {
@@ -971,6 +1229,9 @@ impl RustCord {
             Some(Some(p)) => self.open_guild_page(gid, p),
             Some(None) => self.open_events(gid, false),
             None => {}
+        }
+        if let Some(id) = details {
+            self.open_event_details(gid, id);
         }
     }
 
@@ -1639,6 +1900,15 @@ impl RustCord {
                 }
             }
         }
+        if let Some(result) = self.api_take("gp:event-status") {
+            match result {
+                Ok(_) => {
+                    let tag = events_tag(gid);
+                    self.api(&tag, Method::GET, format!("/guilds/{gid}/scheduled-events?with_user_count=true"), None);
+                }
+                Err(e) => self.toast(format!("Couldn't change the event: {error}", error = e), true),
+            }
+        }
         let creating = self.api_busy("gp:event-create");
         let can_create = self.store.has_perm(gid, MANAGE_EVENTS | CREATE_EVENTS);
         let can_roles = self.store.has_perm(gid, permissions::MANAGE_ROLES);
@@ -1652,27 +1922,204 @@ impl RustCord {
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut submit: Option<Value> = None;
         let mut open_settings = false;
-        let width = if pop.create.is_some() { 500.0 } else { 600.0 };
+        // An event that's gone (ended, deleted) leaves the details for the list.
+        if let (Some(id), Some(Ok(list))) = (pop.detail, &events) {
+            if !list.iter().any(|e| e.id == Some(id)) {
+                pop.detail = None;
+            }
+        }
+        let users_tag = pop.detail.map(|id| format!("gp:event-users:{id}"));
+        if let (Some(tag), Some(id), 1) = (&users_tag, pop.detail, pop.tab) {
+            self.api_get_once(tag, format!("/guilds/{gid}/scheduled-events/{id}/users?limit=100&with_member=true"));
+        }
+        let interested: Option<Result<Vec<(User, String)>, String>> = match users_tag.as_deref().and_then(|tag| self.api_result(tag)) {
+            None => None,
+            Some(Err(e)) => Some(Err(e.clone())),
+            Some(Ok(v)) => Some(Ok(v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    let user = User::deserialize(&row["user"]).ok().filter(|u| u.id.0 != 0)?;
+                    let name = row["member"]["nick"].as_str().filter(|n| !n.is_empty()).map_or_else(|| user.display_name().to_string(), String::from);
+                    Some((user, name))
+                })
+                .collect())),
+        };
+        let guild_info = self.store.guilds.get(&gid).map(|g| (g.guild.name.clone(), g.guild.icon_url(32)));
+        let creator_color = |c: &User| self.store.members.get(&(gid, c.id)).and_then(|m| self.store.role_color(Some(gid), &m.roles)).map(rgb);
+        let detail_creator = pop
+            .detail
+            .and_then(|id| match &events {
+                Some(Ok(list)) => list.iter().find(|e| e.id == Some(id)).and_then(|e| e.creator.clone()),
+                _ => None,
+            })
+            .map(|u| (self.store.name_in(Some(gid), None, &u), creator_color(&u).unwrap_or(t.header_primary), u));
+        let menu_before = pop.menu;
+        let width = if pop.create.is_some() {
+            500.0
+        } else if pop.detail.is_some() {
+            680.0
+        } else {
+            600.0
+        };
+        let list_h = (ctx.screen_rect().height() - 260.0).max(260.0);
+        let title = events_label(self.api_result(&events_tag(gid)));
+        let me = self.store.me_id();
+        let (manage_all, create) = (self.store.has_perm(gid, MANAGE_EVENTS), self.store.has_perm(gid, CREATE_EVENTS));
+        let mut card_act = None;
+        let detail = pop.detail.and_then(|id| match &events {
+            Some(Ok(list)) => list.iter().find(|e| e.id == Some(id)),
+            _ => None,
+        });
         let dim = modal_frame(ctx, &t, "events_popup", width, |ui| match pop.create.as_mut() {
+            None if detail.is_some() => {
+                let Some(e) = detail else { return };
+                let Some(id) = e.id else { return };
+                let manage = manage_all || (create && e.creator.as_ref().map(|u| u.id) == me);
+                let iw = width - 48.0;
+                // Title: the event's name; close.
+                let (bar, _) = ui.allocate_exact_size(vec2(width, 64.0), Sense::hover());
+                let font = strong(18.0);
+                let name = super::elide_text_emoji(ui, &e.name, &font, iw - 40.0);
+                ui.painter().text(pos2(bar.left() + 24.0, bar.top() + 36.0), Align2::LEFT_CENTER, name, font, t.header_primary);
+                close |= close_button(ui, &t, pos2(bar.right() - 28.0, bar.top() + 32.0), "events_popup");
+                Frame::none().inner_margin(Margin { left: 24.0, right: 24.0, top: 0.0, bottom: 22.0 }).show(ui, |ui| {
+                    ui.set_width(iw);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                        if let Some(img) = &e.image {
+                            let (r, _) = ui.allocate_exact_size(vec2(iw, (iw / 2.625).round()), Sense::hover());
+                            super::paint_cover(ui, r, img, Rounding::same(8.0));
+                        }
+                        // Event Info | N Interested.
+                        ui.add_space(5.0);
+                        let (tabs, _) = ui.allocate_exact_size(vec2(iw, 46.0), Sense::hover());
+                        let n = e.interested.unwrap_or(0);
+                        let labels = ["Event Info".to_string(), format!("{n} Interested", n = n)];
+                        let mut x = tabs.left();
+                        for (i, label) in labels.into_iter().enumerate() {
+                            let g = ui.painter().layout_no_wrap(label, crate::style::medium(14.0), Color32::PLACEHOLDER);
+                            let r = Rect::from_min_max(pos2(x, tabs.top()), pos2(x + g.size().x, tabs.bottom()));
+                            let resp = ui.interact(r, egui::Id::new(("event_tab", i)), Sense::click());
+                            let on = pop.tab == i as u8;
+                            let c = if on || resp.hovered() { t.header_primary } else { t.text_muted };
+                            ui.painter().galley(pos2(x, tabs.top() + 20.0 - g.size().y / 2.0), g, c);
+                            if on {
+                                ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), tabs.bottom() - 2.0), r.right_bottom()), 1.0, BRAND);
+                            }
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                pop.tab = i as u8;
+                            }
+                            x = r.right() + 32.0;
+                        }
+                        ui.painter().hline(tabs.x_range(), tabs.bottom() + 0.5, Stroke::new(1.0_f32, t.border_subtle));
+                        if pop.tab == 0 {
+                            ui.add_space(29.0);
+                            // When: Happening Now — Ends …, or the start.
+                            let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
+                            let c = if e.live { GREEN } else { t.text_muted };
+                            ui.painter().text(pos2(r.left() + 9.0, r.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(16.0), c);
+                            let lead = if e.live { "Happening Now".to_string() } else { e.start.map(event_date).unwrap_or_default() };
+                            let g = ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, lead, strong(13.0), c);
+                            if let (true, Some(end)) = (e.live, e.end) {
+                                let ends = format!("— Ends {date}", date = event_date(end));
+                                ui.painter().text(pos2(g.right() + 4.0, r.center().y), Align2::LEFT_CENTER, ends, strong(13.0), t.header_primary);
+                            }
+                            ui.add_space(16.0);
+                            let g = ui.painter().layout(e.name.clone(), strong(18.0), t.header_primary, iw);
+                            let (r, _) = ui.allocate_exact_size(vec2(iw, g.size().y), Sense::hover());
+                            ui.painter().galley(r.min, g, t.header_primary);
+                            if !e.description.trim().is_empty() {
+                                ui.add_space(8.0);
+                                ui.add(egui::Label::new(RichText::new(&e.description).size(14.0).color(t.text_normal)).wrap());
+                            }
+                            ui.add_space(11.0);
+                            // The server, where, who's interested, who made it.
+                            let row = |ui: &mut Ui| ui.allocate_exact_size(vec2(iw, 28.0), Sense::hover()).0;
+                            let small = FontId::proportional(13.0);
+                            if let Some((name, icon_url)) = &guild_info {
+                                let r = row(ui);
+                                let ic = Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(16.0, 16.0));
+                                match icon_url {
+                                    Some(url) => egui::Image::new(url.as_str()).rounding(4.0).paint_at(ui, ic),
+                                    None => {
+                                        ui.painter().rect_filled(ic, 4.0, overlay(0.16));
+                                    }
+                                }
+                                ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, name, small.clone(), t.text_normal);
+                            }
+                            if !e.place.is_empty() {
+                                let r = row(ui);
+                                place_icon(ui.painter(), e, pos2(r.left() + 9.0, r.center().y), 16.0, t.interactive_normal, t.surface_high);
+                                event_place(ui, &t, e, r.left() + 28.0, r.right(), r.center().y, small.clone(), &mut card_act);
+                            }
+                            let r = row(ui);
+                            ui.painter().text(pos2(r.left() + 9.0, r.center().y), Align2::CENTER_CENTER, icon::PEOPLE, icon_font(15.0), t.interactive_normal);
+                            let who = if n == 1 { "1 person is interested".to_string() } else { format!("{n} people are interested", n = n) };
+                            ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, who, small.clone(), t.text_normal);
+                            if let Some((name, color, u)) = &detail_creator {
+                                let r = row(ui);
+                                paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(16.0, 16.0)), Some(u.avatar_or_default(64)), u.display_name());
+                                let g = ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, "Created by", small.clone(), t.text_normal);
+                                ui.painter().text(pos2(g.right() + 4.0, r.center().y), Align2::LEFT_CENTER, name, small.clone(), *color);
+                            }
+                        } else {
+                            // Who's interested.
+                            ui.add_space(12.0);
+                            match &interested {
+                                None => {
+                                    let (r, _) = ui.allocate_exact_size(vec2(iw, 120.0), Sense::hover());
+                                    ui.put(Rect::from_center_size(r.center(), vec2(24.0, 24.0)), egui::Spinner::new());
+                                }
+                                Some(Err(err)) => {
+                                    ui.add(egui::Label::new(RichText::new(err).size(14.0).color(t.text_muted)).wrap());
+                                }
+                                Some(Ok(list)) if list.is_empty() => {
+                                    let (r, _) = ui.allocate_exact_size(vec2(iw, 80.0), Sense::hover());
+                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "No one is interested yet.", FontId::proportional(14.0), t.text_muted);
+                                }
+                                Some(Ok(list)) => {
+                                    ScrollArea::vertical().id_salt("event_interested").max_height(260.0).min_scrolled_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        for (u, name) in list {
+                                            let (r, _) = ui.allocate_exact_size(vec2(iw, 48.0), Sense::hover());
+                                            paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(32.0, 32.0)), Some(u.avatar_or_default(64)), name);
+                                            let g = ui.painter().text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, name, strong(15.0), t.header_primary);
+                                            ui.painter().text(pos2(g.right() + 6.0, r.center().y), Align2::LEFT_CENTER, &u.username, FontId::proportional(13.0), t.text_muted);
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        // "…", Copy Link, Start / End Event.
+                        ui.add_space(if pop.tab == 0 { 60.0 } else { 20.0 });
+                        let (foot, _) = ui.allocate_exact_size(vec2(iw, 40.0), Sense::hover());
+                        event_buttons(ui, &t, e, id, foot.right(), foot.center().y, 40.0, manage, &mut card_act);
+                    });
+                });
+            }
             None => {
-                // Header: Events | Create Event, close.
-                let (bar, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
-                ui.painter().text(pos2(bar.left() + 28.0, bar.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(18.0), t.header_primary);
-                let title = ui.painter().text(pos2(bar.left() + 44.0, bar.center().y), Align2::LEFT_CENTER, "Events", strong(16.0), t.header_primary);
+                // Header: "1 Event", Create Event, close (Discord's sizes).
+                let (bar, _) = ui.allocate_exact_size(vec2(width, 65.0), Sense::hover());
+                ui.painter().text(pos2(bar.left() + 36.0, bar.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(19.0), t.header_primary);
+                let title = ui.painter().text(pos2(bar.left() + 56.0, bar.center().y), Align2::LEFT_CENTER, &title, strong(15.0), t.header_primary);
                 if can_create {
-                    let x = title.right() + 14.0;
-                    ui.painter().vline(x, (bar.center().y - 10.0)..=(bar.center().y + 10.0), Stroke::new(1.0_f32, t.border_subtle));
-                    let b = Rect::from_min_size(pos2(x + 14.0, bar.center().y - 15.0), vec2(112.0, 30.0));
+                    let g = ui.painter().layout_no_wrap("Create Event".to_string(), crate::style::medium(14.0), Color32::WHITE);
+                    let b = Rect::from_min_size(pos2(title.right() + 35.0, bar.center().y - 16.0), vec2(g.size().x + 26.0, 32.0));
                     let br = ui.interact(b, egui::Id::new("events_create_btn"), Sense::click());
                     ui.painter().rect_filled(b, 8.0, if br.hovered() { BRAND.lerp_to_gamma(Color32::BLACK, 0.12) } else { BRAND });
-                    ui.painter().text(b.center(), Align2::CENTER_CENTER, "Create Event", strong(13.5), Color32::WHITE);
+                    ui.painter().galley(b.center() - g.size() / 2.0, g, Color32::WHITE);
                     if br.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         pop.create = default_draft;
                     }
                 }
-                close |= close_button(ui, &t, pos2(bar.right() - 26.0, bar.center().y), "events_popup");
-                ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
-                ScrollArea::vertical().id_salt("events_list").max_height(480.0).auto_shrink([false, true]).show(ui, |ui| {
+                close |= close_button(ui, &t, pos2(bar.right() - 28.0, bar.center().y), "events_popup");
+                // Scrolls only when the list is taller than the window allows.
+                // (min_scrolled_height: inside a popup the list could only be as
+                // tall as the popup was the frame before, so it stayed the
+                // loading spinner's height and cut the card off.)
+                ScrollArea::vertical().id_salt("events_list").max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     match &events {
                         None => {
@@ -1710,15 +2157,16 @@ impl RustCord {
                             }
                         }
                         Some(Ok(list)) => {
-                            ui.add_space(16.0);
                             for e in list {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(16.0);
-                                    event_card(ui, &t, e, width - 32.0);
+                                let manage = manage_all || (create && e.creator.as_ref().map(|u| u.id) == me);
+                                Frame::none().inner_margin(Margin { left: 24.0, right: 24.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| {
+                                    if let Some(a) = event_card(ui, &t, e, width - 48.0, manage) {
+                                        card_act = Some(a);
+                                    }
                                 });
-                                ui.add_space(12.0);
                             }
-                            ui.add_space(4.0);
+                            // Discord leaves room under the last card.
+                            ui.add_space(40.0);
                         }
                     }
                 });
@@ -1847,6 +2295,11 @@ impl RustCord {
                                 (if d.kind == 1 { icon::MIC } else { icon::SPEAK }, name)
                             };
                             let card = EventCard {
+                                id: None,
+                                start: d.start().map(|s| s.with_timezone(&Utc)),
+                                end: None,
+                                kind: d.kind.into(),
+                                creator: None,
                                 name: d.name.trim().to_string(),
                                 description: d.description.trim().to_string(),
                                 when: d.start().map(|s| event_when(s.with_timezone(&Utc))).unwrap_or_default(),
@@ -1856,7 +2309,7 @@ impl RustCord {
                                 interested: Some(1),
                                 image: None,
                             };
-                            event_card(ui, &t, &card, width - 32.0);
+                            event_card(ui, &t, &card, width - 32.0, false);
                             if let Some(e) = &d.error {
                                 ui.add_space(12.0);
                                 ui.add(egui::Label::new(RichText::new(e).size(13.0).color(t.danger)).wrap());
@@ -1894,6 +2347,44 @@ impl RustCord {
                 });
             }
         });
+        match card_act {
+            Some(CardAct::CopyLink(id)) => {
+                self.ctx.copy_text(format!("https://discord.com/events/{gid}/{id}"));
+                self.toast("Link copied.", false);
+            }
+            Some(CardAct::Status(id, status)) => {
+                self.api("gp:event-status", Method::PATCH, format!("/guilds/{gid}/scheduled-events/{id}"), Some(json!({ "status": status })));
+            }
+            Some(CardAct::Open(url)) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            Some(CardAct::Details(id)) => {
+                pop.detail = Some(id);
+                pop.tab = 0;
+            }
+            Some(CardAct::More(id, at)) => pop.menu = if menu_before.is_some_and(|(m, _)| m == id) { None } else { Some((id, at)) },
+            None => {}
+        }
+        // A card's "…" menu.
+        if let Some((id, at)) = pop.menu {
+            let area = egui::Area::new(egui::Id::new("event_more_menu")).order(Order::Tooltip).fixed_pos(at).show(ctx, |ui| {
+                Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(6.0)).show(ui, |ui| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(188.0, 32.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 4.0, t.bg_hover);
+                    }
+                    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, "Copy Event ID", FontId::proportional(14.0), t.text_normal);
+                    ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::CENTER_CENTER, icon::ID, icon_font(15.0), t.interactive_normal);
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                })
+                .inner
+            });
+            if area.inner {
+                self.ctx.copy_text(id.to_string());
+                self.toast("Event ID copied.", false);
+                pop.menu = None;
+            } else if menu_before.is_some() && ctx.input(|i| i.pointer.any_click()) && !area.response.contains_pointer() {
+                pop.menu = None;
+            }
+        }
         if dim && pop.create.is_none() && ctx.cumulative_pass_nr() > pop.opened_frame + 1 {
             close = true;
         }
@@ -1921,4 +2412,15 @@ fn group_digits(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_are_written_like_discord() {
+        let days: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31].into_iter().map(ordinal).collect();
+        assert_eq!(days, ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "31st"]);
+    }
 }
