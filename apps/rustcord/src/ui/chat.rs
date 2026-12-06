@@ -717,6 +717,10 @@ impl RustCord {
             Some(Err(e)) => self.toast(format!("Couldn't open the thread: {e}"), true),
             None => {}
         }
+        if self.discover.is_some() {
+            self.discover_ui(ui);
+            return;
+        }
         let t = self.theme.clone();
         if self.current_guild.is_none() && (self.friends_open || self.current_channel.is_none()) {
             if self.requests_open {

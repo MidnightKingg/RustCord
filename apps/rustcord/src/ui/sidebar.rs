@@ -312,16 +312,17 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
 /// One of the round buttons under the servers ("Add a Server", "Discover"):
 /// Discord's --background-mod-subtle tile, brand-coloured on hover, a 20 px
 /// icon.
-fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str) -> Response {
+fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str, on: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
-    let fill = if resp.hovered() { Color32::from_rgb(0x58, 0x65, 0xf2) } else { crate::style::rgba(151, 151, 159, 31) };
+    let fill = if on || resp.hovered() { Color32::from_rgb(0x58, 0x65, 0xf2) } else { crate::style::rgba(151, 151, 159, 31) };
     super::fill_squircle(ui.painter(), tile, fill);
     // (Discord keeps the icon's colour on hover; only the tile changes.)
     egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
-    if resp.hovered() {
-        let pill = Rect::from_center_size(pos2(rect.left(), tile.center().y), vec2(8.0, 20.0));
+    if on || resp.hovered() {
+        // Discord's pill: full height while it's the page you're on.
+        let pill = Rect::from_center_size(pos2(rect.left(), tile.center().y), vec2(8.0, if on { 40.0 } else { 20.0 }));
         ui.painter().rect_filled(pill, 4.0, t.header_primary);
     }
     resp
@@ -593,6 +594,7 @@ impl RustCord {
         let mut toggle_folder: Option<u64> = None;
         let mut open_dm: Option<Id> = None;
         let mut add_server = false;
+        let mut open_discover = false;
         let mut read_all = false;
         // A server icon right-clicked: Discord's server context menu.
         let mut guild_menu_at: Option<(Id, egui::Pos2)> = None;
@@ -643,7 +645,7 @@ impl RustCord {
                     ui,
                     &t,
                     IconArgs {
-                        selected: self.current_guild.is_none(),
+                        selected: self.current_guild.is_none() && self.discover.is_none(),
                         unread: false,
                         mentions: home_badge,
                         url: None,
@@ -848,11 +850,12 @@ impl RustCord {
                     }
                 }
                 // Discord's "Add a Server" and "Discover" under the servers.
-                if rail_tip(rail_button(ui, &t, super::add_server::RAIL_ADD, "rail-add"), &t, "Add a Server").clicked() {
+                if rail_tip(rail_button(ui, &t, super::add_server::RAIL_ADD, "rail-add", false), &t, "Add a Server").clicked() {
                     add_server = true;
                 }
-                if rail_tip(rail_button(ui, &t, super::add_server::RAIL_DISCOVER, "rail-discover"), &t, "Discover").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/discovery/servers"));
+                let discovering = self.discover.is_some();
+                if rail_tip(rail_button(ui, &t, super::add_server::RAIL_DISCOVER, "rail-discover", discovering), &t, "Discover").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    open_discover = true;
                 }
                 // Discord's bottom padding: the last icon ends 8 px above the panel.
                 ui.add_space(24.0);
@@ -915,6 +918,9 @@ impl RustCord {
         }
         if add_server {
             self.open_add_server();
+        }
+        if open_discover {
+            self.open_discover();
         }
         if read_all {
             let guilds: Vec<Id> = self.store.guilds.keys().copied().filter(|g| self.store.guild_unread(*g)).collect();
@@ -1106,7 +1112,11 @@ impl RustCord {
                     // Widths below are exact; item spacing would push the row
                     // (and the resizable sidebar) wider than the panel.
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    if home {
+                    if home && self.discover.is_some() {
+                        // Discord's "Discover", 20 px bold, in the header.
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
+                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, "Discover", super::guild_pages::strong(20.0), t.header_primary);
+                    } else if home {
                         // Discord's grey button, label centred in 14 px medium.
                         let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::click());
                         let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1213,6 +1223,10 @@ impl RustCord {
                             // Banner, Boost Goal, Events / Server Shop / Members / Server Boosts.
                             self.guild_list_header(ui, g, &t, banner.as_deref());
                             self.guild_channels(ui, g, &t)
+                        }
+                        None if self.discover.is_some() => {
+                            ui.add_space(8.0);
+                            self.discover_nav(ui, &t);
                         }
                         None => {
                             ui.add_space(8.0);

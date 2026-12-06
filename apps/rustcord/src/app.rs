@@ -383,6 +383,10 @@ pub struct RustCord {
     pub server_dialog: Option<crate::features::ServerDialog>,
     /// Discord's "Add a Server" dialog (create one or join by invite), while open.
     pub add_server: Option<crate::ui::add_server::AddServer>,
+    /// Discover (Discord's server discovery) while it's open.
+    pub discover: Option<crate::ui::discover::Discover>,
+    /// The server you're previewing from Discover (in it as a lurker).
+    pub lurking: Option<Id>,
     /// A server just created or joined: opened once the gateway delivers it.
     pub open_when_joined: Option<Id>,
     /// This gateway session's ID (READY), which Discord's client sends when
@@ -757,6 +761,8 @@ impl RustCord {
             server_dialog: None,
             add_server: None,
             open_when_joined: None,
+            discover: None,
+            lurking: None,
             gateway_session: None,
             invite: None,
             requests_open: false,
@@ -2086,6 +2092,7 @@ impl RustCord {
     // ---- navigation ---------------------------------------------------------
 
     pub fn select_guild(&mut self, guild: Option<Id>) {
+        self.discover = None;
         self.current_guild = guild;
         // (One you can see, and not a kind the channel list leaves out, e.g.
         // the server hub; and still in this server.)
@@ -2153,6 +2160,9 @@ impl RustCord {
     }
 
     pub fn select_channel(&mut self, channel: Option<Id>) {
+        if channel.is_some() {
+            self.discover = None;
+        }
         if self.current_channel != channel {
             // Back where you were in that chat, if you'd scrolled up in it.
             self.scroll_restore.set(channel.and_then(|c| self.scroll_marks.borrow().get(&c).map(|&(m, o)| (c, m, o, 0))));

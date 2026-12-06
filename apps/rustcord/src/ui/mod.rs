@@ -55,6 +55,7 @@ pub mod spam_warnings;
 pub mod leaving;
 pub mod spotify_player;
 pub mod app_directory;
+pub mod discover;
 pub mod voice_notice;
 pub mod updates;
 
@@ -89,6 +90,7 @@ impl RustCord {
         let t = self.theme.clone();
         let location: Option<(Option<String>, String)> = match self.screen {
             Screen::Login => Some((None, "RustCord".into())),
+            Screen::Main if self.discover.is_some() => Some((Some("discover:".into()), "Discover".into())),
             Screen::Main => match self.current_guild {
                 Some(crate::app::FAVORITES) => Some((None, "Favourites".into())),
                 // A server without an icon gets its acronym tile, as in Discord.
@@ -240,6 +242,8 @@ impl RustCord {
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, a, crate::style::medium(6.0), t.text_normal);
                         } else if let Some(g) = u.strip_prefix("glyph:") {
                             paint_icon(ui.painter(), r, g, t.interactive_normal);
+                        } else if u == "discover:" {
+                            egui::Image::new(add_server::tinted_svg("title-discover", add_server::RAIL_DISCOVER, t.interactive_normal)).paint_at(ui, r);
                         } else if u == "logo:" {
                             let c = t.interactive_normal;
                             let rgb = (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
@@ -303,6 +307,7 @@ impl RustCord {
         // Notices sit above the channel list and chat, right of the server list.
         let notice = self.voice_notice_shown();
         self.voice_notice_ui(ctx);
+        self.preview_bar(ctx);
         let start = std::time::Instant::now();
         // Like Discord's, the channel list's right edge drags (the whole
         // sidebar 264–432 wide); the width is remembered.

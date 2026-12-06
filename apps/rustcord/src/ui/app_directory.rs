@@ -25,14 +25,25 @@ fn state_id() -> egui::Id {
     egui::Id::new("app_directory")
 }
 
-const COLLECTIONS: &str = "ad:collections";
+pub(super) const COLLECTIONS: &str = "ad:collections";
 const SEARCH: &str = "ad:search";
 const AUTHORIZE: &str = "ad:authorize";
 
 impl RustCord {
+    /// The App Directory's collections (Discover's Featured apps too).
+    pub(super) fn want_app_collections(&mut self) {
+        self.api_get_once(COLLECTIONS, "/application-directory-static/collections?surface=1&active_state=1&platform=4&locale=en-GB");
+    }
+
+    /// The App Directory open on `app`'s page (Discover's app cards).
+    pub(super) fn open_app_page(&mut self, app: Value) {
+        self.want_app_collections();
+        self.ctx.data_mut(|d| d.insert_temp(state_id(), Dir { app: Some(app), ..Default::default() }));
+    }
+
     /// Open the App Directory (`guild`: the server it was opened from).
     pub fn open_app_directory(&mut self, guild: Option<Id>) {
-        self.api_get_once(COLLECTIONS, "/application-directory-static/collections?surface=1&active_state=1&platform=4&locale=en-GB");
+        self.want_app_collections();
         self.ctx.data_mut(|d| d.insert_temp(state_id(), Dir { guild, ..Default::default() }));
     }
 
