@@ -4331,7 +4331,9 @@ impl eframe::App for RustCord {
         // waits for "Leaving RustCord" first; the one just confirmed goes.
         let pending = ctx.output_mut(|o| o.open_url.take());
         if let Some(u) = pending {
-            if self.allowed_link.take().is_some_and(|a| a == u.url) || self.link_trusted(&u.url) {
+            if self.open_in_app(&u.url) {
+                ctx.request_repaint();
+            } else if self.allowed_link.take().is_some_and(|a| a == u.url) || self.link_trusted(&u.url) {
                 ctx.output_mut(|o| o.open_url = Some(u));
             } else {
                 self.ask_before_leaving(u.url);

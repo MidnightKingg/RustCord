@@ -14,6 +14,48 @@ pub fn host(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase())
 }
 
+/// Where a Discord web link goes inside the app, as Discord's own client
+/// follows it rather than opening the website.
+#[derive(Debug, PartialEq)]
+pub enum InApp {
+    /// discord.com/channels/@me: Home.
+    Home,
+    Guild(discord::model::Id),
+    /// A channel (a DM's has no server), at a message when it names one.
+    Channel { channel: discord::model::Id, message: Option<discord::model::Id> },
+    Event { guild: discord::model::Id, event: discord::model::Id },
+}
+
+/// [`InApp`] for a discord.com (or ptb / canary, or discordapp.com) link
+/// to a channel, a message, a server or an event; None for anything else.
+pub fn in_app(url: &str) -> Option<InApp> {
+    use discord::model::Id;
+    let u = url::Url::parse(url).ok()?;
+    let h = u.host_str()?.to_ascii_lowercase();
+    if !["discord.com", "discordapp.com"].iter().any(|d| under(&h, d)) {
+        return None;
+    }
+    let seg: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let id = |s: &str| s.parse::<u64>().ok().filter(|n| *n > 0).map(Id);
+    match seg.as_slice() {
+        ["channels", "@me"] => Some(InApp::Home),
+        ["channels", g] => Some(InApp::Guild(id(g)?)),
+        ["channels", g, c, rest @ ..] => {
+            if *g != "@me" {
+                id(g)?;
+            }
+            let message = match rest {
+                [] => None,
+                [m] => Some(id(m)?),
+                _ => return None,
+            };
+            Some(InApp::Channel { channel: id(c)?, message })
+        }
+        ["events", g, e] => Some(InApp::Event { guild: id(g)?, event: id(e)? }),
+        _ => None,
+    }
+}
+
 /// `host` is `domain` or one of its subdomains.
 fn under(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
@@ -27,6 +69,31 @@ pub struct Leaving {
 }
 
 impl RustCord {
+    /// A Discord link to somewhere you can go in RustCord: go there (a
+    /// message link jumps to the message, an event link opens the server's
+    /// events), as Discord's app does. False for anything else, or a place
+    /// you're not in, which then opens on the web as before.
+    pub fn open_in_app(&mut self, url: &str) -> bool {
+        match in_app(url) {
+            Some(InApp::Home) => self.select_guild(None),
+            Some(InApp::Guild(g)) if self.store.guilds.contains_key(&g) => self.select_guild(Some(g)),
+            Some(InApp::Channel { channel, message }) if self.store.channels.contains_key(&channel) => match message {
+                Some(m) => self.jump_to(channel, m),
+                None => {
+                    let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+                    self.select_guild(guild);
+                    self.select_channel(Some(channel));
+                }
+            },
+            Some(InApp::Event { guild, .. }) if self.store.guilds.contains_key(&guild) => {
+                self.select_guild(Some(guild));
+                self.open_events(guild, false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// May `url` open without asking? Discord's sites and trusted ones may.
     pub fn link_trusted(&self, url: &str) -> bool {
         let Some(h) = host(url) else { return false };
@@ -111,6 +178,20 @@ impl RustCord {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discord_links_go_where_discords_app_goes() {
+        use discord::model::Id;
+        assert_eq!(in_app("https://discord.com/channels/1/2/3"), Some(InApp::Channel { channel: Id(2), message: Some(Id(3)) }));
+        assert_eq!(in_app("https://ptb.discord.com/channels/@me/5"), Some(InApp::Channel { channel: Id(5), message: None }));
+        assert_eq!(in_app("https://discordapp.com/channels/7"), Some(InApp::Guild(Id(7))));
+        assert_eq!(in_app("https://canary.discord.com/channels/@me"), Some(InApp::Home));
+        assert_eq!(in_app("https://discord.com/events/8/9"), Some(InApp::Event { guild: Id(8), event: Id(9) }));
+        assert_eq!(in_app("https://discord.com/channels/x/2"), None);
+        assert_eq!(in_app("https://discord.com/channels/1/2/3/4"), None);
+        assert_eq!(in_app("https://notdiscord.com/channels/1/2"), None);
+        assert_eq!(in_app("https://discord.gg/abc"), None);
+    }
+
     use super::*;
 
     #[test]
@@ -122,3 +203,4 @@ mod tests {
         assert_eq!(host("not a url"), None);
     }
 }
+
