@@ -765,6 +765,13 @@ impl RustCord {
         }
     }
 
+    /// A moderator's Server Mute / Server Deafen on you in the call you're in:
+    /// (muted, deafened). Discord shows them on your own buttons too.
+    pub fn server_muted_me(&self) -> (bool, bool) {
+        let f = self.voice.as_ref().and(self.store.me_id()).and_then(|me| self.store.voice_flags.get(&me).copied()).unwrap_or_default();
+        (f.server_mute || f.server_deaf, f.server_deaf)
+    }
+
     /// The mic button (user panel, call view): unmuting while deafened
     /// undeafens too, like Discord.
     pub fn toggle_self_mute(&mut self) {
@@ -1103,6 +1110,12 @@ impl RustCord {
         }
         ui.painter().text(pos2(status.left() + 12.0, status.center().y), Align2::CENTER_CENTER, SIGNAL, icon_font(13.0), color);
         ui.painter().text(pos2(status.left() + 24.0, status.center().y), Align2::LEFT_CENTER, label, bold, color);
+        // Rencord's CallTimer (Vencord's): how long you've been in the call,
+        // on a line of its own under the channel.
+        let call_time = match (self.rencord.enabled(rencord::plugins::ui_plugins::CALL_TIMER_ID), v.connected_at.filter(|_| connected)) {
+            (Some(p), Some(at)) => Some(rencord::plugins::ui_plugins::call_time(at.elapsed().as_secs(), p.settings.text("format") == "human")),
+            _ => None,
+        };
         let tip = match ping {
             Some(ms) => format!("{ms} ms"),
             None => "Measuring ping…".into(),
@@ -1144,6 +1157,11 @@ impl RustCord {
         if resp.on_hover_text("Disconnect").clicked() {
             self.leave_voice();
             return true;
+        }
+        if let Some(time) = call_time {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+            ui.painter().text(pos2(row.left() + 6.0, row.center().y), Align2::LEFT_CENTER, format!("Connected for {time}"), FontId::monospace(12.0), t.text_muted);
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         // Discord's row of call buttons under it: camera, Share Your Screen and the
         // Soundboard (Activities aren't in RustCord, so they aren't shown).
