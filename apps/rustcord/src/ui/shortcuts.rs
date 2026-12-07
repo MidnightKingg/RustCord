@@ -339,8 +339,7 @@ impl RustCord {
                         self.switcher = None;
                     } else if !other_dialog_up(ctx) {
                         self.shortcuts_open = false;
-                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("switcher_opened"), ctx.cumulative_pass_nr()));
-                        self.switcher = Some(String::new());
+                        self.open_switcher(ctx);
                     }
                 }
                 Action::Settings => {
@@ -757,6 +756,20 @@ mod tests {
         assert_eq!(action(Key::K, ctrl_mac, true), None);
         assert_eq!(action(Key::K, altgr, false), None);
         assert_eq!(action(Key::ArrowLeft, altgr, false), None);
+    }
+
+    #[test]
+    fn zoom_keys_with_alt_leave_the_zoom_alone() {
+        let ctx = egui::Context::default();
+        crate::features::own_zoom_keys(&ctx);
+        let altgr = Modifiers { command: true, ctrl: true, alt: true, ..Default::default() };
+        for key in [Key::Plus, Key::Equals, Key::Minus] {
+            assert_eq!(action(key, altgr, false), None);
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: altgr };
+            let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |_| {});
+            let _ = ctx.run(Default::default(), |_| {});
+            assert_eq!(ctx.zoom_factor(), 1.0, "{key:?}");
+        }
     }
 
     #[test]
