@@ -560,25 +560,6 @@ mod win {
         icon
     }
 
-    #[cfg(test)]
-    mod badge_tests {
-        #[test]
-        fn badge_numbers_are_inked_inside_the_circle() {
-            for n in [16usize, 24, 32] {
-                for text in ["1", "3", "8", "9+"] {
-                    // SAFETY: GDI calls on objects the function makes and frees itself.
-                    let cov = unsafe { super::text_coverage(text, n) };
-                    assert!(cov.iter().any(|&v| v > 160), "{text} at {n} px has no ink");
-                    let c = n as f32 / 2.0 - 0.5;
-                    for (i, &v) in cov.iter().enumerate() {
-                        let d = (((i % n) as f32 - c).powi(2) + ((i / n) as f32 - c).powi(2)).sqrt();
-                        assert!(v == 0 || d < n as f32 * 0.4375, "{text} at {n} px inks outside the circle");
-                    }
-                }
-            }
-        }
-    }
-
     /// Does the window have a taskbar button now (shown, maybe minimized)?
     /// Not before it's first shown, nor while it's in the tray: a badge set
     /// then is dropped. In the tray the window is still "visible" (minimized
@@ -856,5 +837,24 @@ mod win {
             DispatchMessageW(&msg);
         }
         TRAY_HWND.store(0, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    mod badge_tests {
+        #[test]
+        fn badge_numbers_are_inked_inside_the_circle() {
+            for n in [16usize, 24, 32] {
+                for text in ["1", "3", "8", "9+"] {
+                    // SAFETY: GDI calls on objects the function makes and frees itself.
+                    let cov = unsafe { super::text_coverage(text, n) };
+                    assert!(cov.iter().any(|&v| v > 160), "{text} at {n} px has no ink");
+                    let c = n as f32 / 2.0 - 0.5;
+                    for (i, &v) in cov.iter().enumerate() {
+                        let d = (((i % n) as f32 - c).powi(2) + ((i / n) as f32 - c).powi(2)).sqrt();
+                        assert!(v == 0 || d < n as f32 * 0.4375, "{text} at {n} px inks outside the circle");
+                    }
+                }
+            }
+        }
     }
 }
