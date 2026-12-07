@@ -581,10 +581,11 @@ mod win {
 
     /// Does the window have a taskbar button now (shown, maybe minimized)?
     /// Not before it's first shown, nor while it's in the tray: a badge set
-    /// then is dropped.
+    /// then is dropped. In the tray the window is still "visible" (minimized
+    /// off the screen, see [`to_tray`]) but a tool window, which has no button.
     pub fn has_taskbar_button(hwnd: isize) -> bool {
-        // SAFETY: a plain query on RustCord's own window.
-        hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0
+        // SAFETY: plain queries on RustCord's own window.
+        hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) != 0 && GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as i32 == 0 }
     }
 
     /// Whether Explorer restarted since this was last asked.
