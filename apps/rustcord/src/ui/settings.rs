@@ -1258,8 +1258,17 @@ impl RustCord {
             ui.spinner();
             return;
         };
-        let profile = self.profiles.get(&(me.id, None)).and_then(|r| r.as_ref().ok()).cloned();
-        self.want_profile(me.id, None);
+        // The boxes start from your profile, so wait for it: boxes filled
+        // before it arrived stayed empty, and saving them erased your
+        // pronouns and bio.
+        let profile = match self.profiles.get(&(me.id, None)) {
+            Some(r) => r.as_ref().ok().cloned(),
+            None => {
+                self.want_profile(me.id, None);
+                ui.spinner();
+                return;
+            }
+        };
         // Edit buffers live in egui memory until saved.
         let id = egui::Id::new("settings_profile_edit");
         let mut edit: (String, String, String) = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| {
@@ -1305,7 +1314,18 @@ impl RustCord {
                 ui.add_space(8.0);
                 let name = if edit.0.trim().is_empty() { me.username.clone() } else { edit.0.clone() };
                 ui.label(RichText::new(name).font(strong(20.0)).color(t.header_primary));
-                ui.label(RichText::new(&me.username).size(14.0).color(t.text_normal));
+                // "username • pronouns" on one row, as Discord's profile editor
+                // shows them (14 px, a 4 px dot 7 px from each), the pronouns as typed.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(&me.username).size(14.0).color(t.header_primary));
+                    let pronouns = edit.1.trim();
+                    if !pronouns.is_empty() {
+                        let (d, _) = ui.allocate_exact_size(vec2(6.0, 18.0), Sense::hover());
+                        ui.painter().circle_filled(d.center(), 2.0, t.text_normal);
+                        ui.label(RichText::new(pronouns).size(14.0).color(t.header_primary));
+                    }
+                });
             });
         });
         let original = (
@@ -1328,8 +1348,6 @@ impl RustCord {
                             if edit.1 != original.1 || edit.2 != original.2 {
                                 self.api("us:profile-patch", reqwest::Method::PATCH, "/users/@me/profile", Some(json!({ "pronouns": edit.1, "bio": edit.2 })));
                             }
-                            self.profiles.remove(&(me.id, None));
-                            self.profile_requested.remove(&(me.id, None));
                         }
                         if ui.add(egui::Label::new(RichText::new("Reset").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             edit = original.clone();
@@ -1345,6 +1363,12 @@ impl RustCord {
                         if !u.username.is_empty() {
                             self.store.me = Some(u);
                         }
+                    }
+                    // Fetched again once Discord has it, not when Save is pressed
+                    // (an earlier answer would hold the old pronouns and bio).
+                    if tag == "us:profile-patch" {
+                        self.profiles.remove(&(me.id, None));
+                        self.profile_requested.remove(&(me.id, None));
                     }
                     self.toast("Profile saved.", false);
                     ui.data_mut(|d| d.remove::<(String, String, String)>(id));

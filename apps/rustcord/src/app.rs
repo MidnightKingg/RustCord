@@ -321,6 +321,9 @@ pub struct RustCord {
     /// Markdown `**bold**` is drawn semibold (600) instead of bold (700)
     /// while this is set: Discord's weight for embed titles and field names.
     pub markup_semibold: std::cell::Cell<bool>,
+    /// Set while a message's text is drawn to end its last line with
+    /// "(edited)"; still set afterwards if the text didn't end in a line.
+    pub edited_suffix: std::cell::Cell<bool>,
     /// Set when a line of markdown wrapped onto a second row (an embed
     /// whose text wraps is as wide as it can be).
     pub markup_wrapped: std::cell::Cell<bool>,
@@ -458,6 +461,8 @@ pub struct RustCord {
     hwnd: isize,
     badge: crate::tray::Badge,
     badge_at: Option<Instant>,
+    /// The window had a taskbar button when the badge was last looked at.
+    badge_button: bool,
     /// Where the last Windows notification came from (clicking it goes there).
     notified: Option<(Option<Id>, Id)>,
     /// Windows' light / dark mode, looked at every few seconds while followed.
@@ -722,6 +727,7 @@ impl RustCord {
             threads_popout: None,
             forum: Default::default(),
             markup_semibold: Default::default(),
+            edited_suffix: Default::default(),
             markup_wrapped: Default::default(),
             interaction: None,
             interaction_failed: None,
@@ -810,6 +816,7 @@ impl RustCord {
             hwnd: 0,
             badge: crate::tray::Badge::None,
             badge_at: None,
+            badge_button: false,
             notified: None,
             device_theme_at: None,
             tray,
@@ -1185,6 +1192,9 @@ impl RustCord {
     pub fn restart(&mut self, ctx: &egui::Context) {
         if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             let args: Vec<String> = std::env::args().skip(1).collect();
+            #[cfg(target_os = "linux")]
+            let mut cmd = crate::linux::desktop_command(exe);
+            #[cfg(not(target_os = "linux"))]
             let mut cmd = std::process::Command::new(exe);
             cmd.args(args).env_remove("RUSTCORD_KEEP_OTHERS");
             match cmd.spawn() {
@@ -1505,13 +1515,20 @@ impl RustCord {
             Event::SendCaptcha { msg, challenge } => {
                 log::info!("captcha: Discord wants one for a message to {}", msg.channel_id);
                 // One at a time: a second challenged message fails like before.
-                if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: *msg, friend: None, friend_stranger: false, server: None, challenge, view: None, rect: None, error: None }) {
+                if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: *msg, friend: None, friend_stranger: false, friend_name: None, server: None, challenge, view: None, rect: None, error: None }) {
                     self.send_failed(old.msg.channel_id, &old.msg.nonce);
                 }
             }
             Event::FriendCaptcha { user, challenge, stranger } => {
                 log::info!("captcha: Discord wants one for a friend request to {user}");
-                if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: Default::default(), friend: Some(user), friend_stranger: stranger, server: None, challenge, view: None, rect: None, error: None }) {
+                if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: Default::default(), friend: Some(user), friend_stranger: stranger, friend_name: None, server: None, challenge, view: None, rect: None, error: None }) {
+                    self.send_failed(old.msg.channel_id, &old.msg.nonce);
+                }
+            }
+            Event::FriendRequestCaptcha { name, challenge } => {
+                log::info!("captcha: Discord wants one for a friend request by username");
+                let prompt = CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, friend_name: Some(name), server: None, challenge, view: None, rect: None, error: None };
+                if let Some(old) = self.captcha.replace(prompt) {
                     self.send_failed(old.msg.channel_id, &old.msg.nonce);
                 }
             }
@@ -2438,7 +2455,7 @@ impl RustCord {
             // puzzle); nothing is sent to Discord.
             "captcha" => {
                 let challenge = crate::captcha_view::Challenge { sitekey: "10000000-ffff-ffff-ffff-000000000001".into(), rqdata: None, rqtoken: None, session_id: None };
-                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, server: None, challenge, view: None, rect: None, error: None });
+                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, friend_name: None, server: None, challenge, view: None, rect: None, error: None });
                 return;
             }
             "favorites" => {
@@ -3510,7 +3527,13 @@ impl RustCord {
                 Badge::None
             }
         };
-        if badge != self.badge {
+        // Windows drops the badge when there's no button for it: set on the
+        // first frame (the window isn't shown yet), in the tray, or when
+        // Explorer restarts. It's set again once the button is back.
+        let button = crate::tray::has_taskbar_button(self.hwnd);
+        let dropped = (button && !self.badge_button) || crate::tray::taskbar_restarted();
+        self.badge_button = button;
+        if button && (badge != self.badge || dropped) {
             self.badge = badge;
             crate::tray::set_badge(self.hwnd, badge);
         }
@@ -3690,6 +3713,8 @@ pub struct CaptchaPrompt {
     pub friend: Option<Id>,
     /// That friend request was a stranger's, confirmed in "Accept friend request?".
     pub friend_stranger: bool,
+    /// Set when the challenge was for a friend request by username (Add Friend).
+    pub friend_name: Option<String>,
     /// Set when the challenge was for creating or joining a server.
     pub server: Option<crate::features::AddServerRequest>,
     pub challenge: crate::captcha_view::Challenge,
@@ -3791,6 +3816,10 @@ impl RustCord {
             let answer = discord::model::CaptchaAnswer { key, rqtoken: prompt.challenge.rqtoken.clone(), session_id: prompt.challenge.session_id.clone() };
             if let Some(request) = prompt.server.take() {
                 self.backend.send(Command::AddServer { request, captcha: Some(answer) });
+                return;
+            }
+            if let Some(name) = prompt.friend_name.take() {
+                self.backend.send(Command::SendFriendRequest { name, captcha: Some(answer) });
                 return;
             }
             match prompt.friend {
@@ -4332,7 +4361,16 @@ impl eframe::App for RustCord {
         let pending = ctx.output_mut(|o| o.open_url.take());
         if let Some(u) = pending {
             if self.allowed_link.take().is_some_and(|a| a == u.url) || self.link_trusted(&u.url) {
-                ctx.output_mut(|o| o.open_url = Some(u));
+                // On Linux RustCord starts the browser itself, so that it gets
+                // the desktop's environment rather than the X11 one RustCord's
+                // window runs with (see `linux::prefer_x11`).
+                #[cfg(target_os = "linux")]
+                let opened = crate::linux::open_url(&u.url);
+                #[cfg(not(target_os = "linux"))]
+                let opened = false;
+                if !opened {
+                    ctx.output_mut(|o| o.open_url = Some(u));
+                }
             } else {
                 self.ask_before_leaving(u.url);
                 ctx.request_repaint();

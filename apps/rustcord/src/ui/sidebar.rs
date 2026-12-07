@@ -1750,7 +1750,8 @@ impl RustCord {
         }
     }
 
-    /// Home: Friends + the DM list. Returns true if "+" (new DM) was clicked.
+    /// Home: Friends + the DM list. The "+" opens the New Message dialog;
+    /// returns true only when the quick switcher should open.
     fn home_list(&mut self, ui: &mut Ui, t: &Theme) -> bool {
         // Discord's rows sit exactly 40 (pages) / 44 (DMs) px apart.
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1820,7 +1821,7 @@ impl RustCord {
         let pr = Rect::from_center_size(pos2(hr.right() - 24.0, hr.center().y), vec2(18.0, 18.0));
         let pb = ui.interact(pr, ui.id().with("dm_plus"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().text(pr.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), if pb.hovered() { t.header_primary } else { t.channel_default });
-        let plus = pb.on_hover_text("Create DM").clicked();
+        let plus = pb.on_hover_text("Create Message").clicked();
 
         let mut select = None;
         // Pinned DMs first (Discord: its own group, newest message first like the rest).
@@ -1993,7 +1994,10 @@ impl RustCord {
         if let Some(id) = select {
             self.select_channel(Some(id));
         }
-        plus
+        if plus {
+            self.open_create_dm();
+        }
+        false
     }
 
     /// Right-click on a DM or group DM (in the DM list or on the server rail).
