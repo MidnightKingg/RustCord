@@ -3379,13 +3379,11 @@ impl RustCord {
             .map(|i| (!is_quote(i.checked_sub(1).and_then(|j| blocks.get(j))), !is_quote(blocks.get(i + 1))))
             .collect();
         // "(edited)" asked for: passed on to the last line when that's text;
-        // otherwise left set, for the caller to put it on its own line.
+        // otherwise set again after the blocks (not before: an earlier line
+        // would take it), for the caller to put it on its own line.
         let edited = self.edited_suffix.take();
         let last = blocks.len().saturating_sub(1);
         let edited_inline = edited && matches!(blocks.last(), Some(Block::Line { inlines, .. }) if !inlines.is_empty());
-        if edited && !edited_inline {
-            self.edited_suffix.set(true);
-        }
         for (block_index, block) in blocks.into_iter().enumerate() {
             let first_block = block_index == 0;
             let (quote_first, quote_last) = quote_edges[block_index];
@@ -3521,6 +3519,9 @@ impl RustCord {
                     }
                 }
             }
+        }
+        if edited && !edited_inline {
+            self.edited_suffix.set(true);
         }
     }
 
