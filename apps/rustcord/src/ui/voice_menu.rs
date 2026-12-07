@@ -706,7 +706,7 @@ impl RustCord {
                 Act::Isolation(on) => {
                     // A profile picked here replaces Custom, as on the settings page.
                     self.voice_ui.prefs.custom_profile = false;
-                    self.voice_ui.set_voice_isolation(on);
+                    self.voice_ui.prefs.voice_isolation = on;
                     self.voice_ui.changed();
                     close = true;
                 }

@@ -1723,9 +1723,14 @@ impl RustCord {
             self.channel_drag = Some(id);
         }
         if let Some(id) = join_voice {
+            // Discord web opens the call you switch to when you were looking at the one
+            // you're in; otherwise the page you're on stays (clicking the channel you're
+            // already in opens it, in `join_voice`).
+            let watching_call = self.voice.as_ref().is_some_and(|v| self.current_channel == Some(v.channel));
             self.join_voice(id);
-            // Discord shows the call you just joined.
-            self.open_call_view();
+            if watching_call {
+                self.open_call_view();
+            }
         }
         if let Some((id, at)) = channel_menu {
             self.open_channel_menu(id, at);
