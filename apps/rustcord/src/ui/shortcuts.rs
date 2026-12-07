@@ -224,7 +224,8 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
     })
 }
 
-/// One zoom step, in tenths, within Settings → Appearance's 50–200%.
+/// The next of Discord's zoom levels up or down from `current` (the sign of
+/// `delta`), within Settings → Appearance's 50–200%.
 pub fn zoom_step(current: f32, delta: f32) -> f32 {
     // Discord's zoom levels (its Zoom Level slider's marks), not 10 % steps.
     const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
