@@ -20,7 +20,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
     time::{Duration, Instant},
@@ -64,6 +64,8 @@ pub(crate) struct Output {
     /// The stream's statistics (watching: decoder and receiver; streaming: encoder and
     /// sender), read through `WatchHandle::stats` / `StreamHandle::stats`.
     pub stats: Arc<Counters>,
+    /// RustCord: quarter turns clockwise the sender's camera asks for (3GPP CVO, #249).
+    pub rotation: AtomicU8,
 }
 impl Output {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
@@ -71,6 +73,7 @@ impl Output {
             latest: Mutex::new(None),
             wake: Box::new(wake),
             stats: Arc::default(),
+            rotation: AtomicU8::new(0),
         })
     }
     pub fn latest(&self) -> Option<crate::VideoFrame> {
@@ -801,6 +804,16 @@ impl Publisher {
         let buffer = Arc::get_mut(&mut pixels).ok_or("Video picture buffer is shared")?;
         buffer.resize(length, 0);
         fill(buffer);
+        // RustCord: a phone's camera turned the way its sender says (#249).
+        // shortcut: a fresh buffer for each turned picture; fine at camera sizes.
+        let turns = self.sink.rotation.load(Ordering::Relaxed) % 4;
+        let (width, height) = if turns == 0 {
+            (width, height)
+        } else {
+            let (turned, width, height) = turned(buffer, width, height, turns);
+            *buffer = turned;
+            (width, height)
+        };
         self.seq += 1;
         let frame = crate::VideoFrame {
             width: u32::try_from(width).map_err(|_| "Invalid video picture size")?,
@@ -818,6 +831,25 @@ impl Publisher {
         (self.sink.wake)();
         Ok(())
     }
+}
+
+/// RustCord: an RGBA picture turned clockwise by `turns` quarter turns, and its size.
+fn turned(rgba: &[u8], width: usize, height: usize, turns: u8) -> (Vec<u8>, usize, usize) {
+    let (w, h) = if turns % 2 == 1 { (height, width) } else { (width, height) };
+    let mut out = Vec::with_capacity(rgba.len());
+    for y in 0..h {
+        for x in 0..w {
+            // The picture's pixel that lands at (x, y).
+            let (sx, sy) = match turns % 4 {
+                1 => (y, height - 1 - x),
+                2 => (width - 1 - x, height - 1 - y),
+                3 => (width - 1 - y, x),
+                _ => (x, y),
+            };
+            out.extend_from_slice(&rgba[(sy * width + sx) * 4..][..4]);
+        }
+    }
+    (out, w, h)
 }
 
 /// Decoder preference for one sender, lowered when a decoder fails on intact data.
@@ -1150,6 +1182,25 @@ mod tests {
         let (send, receive) = sync_channel(1);
         assert!(queue.send.send(Decode::Barrier(send)).is_ok());
         receive.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn pictures_turn_clockwise() {
+        // A B (2x1), as RGBA pixels of one byte each repeated.
+        let px = |c: u8| [c; 4];
+        let picture: Vec<u8> = [px(b'A'), px(b'B')].concat();
+        let turn = |turns| {
+            let (out, w, h) = super::turned(&picture, 2, 1, turns);
+            (out.chunks(4).map(|p| p[0] as char).collect::<String>(), w, h)
+        };
+        assert_eq!(turn(0), ("AB".into(), 2, 1));
+        assert_eq!(turn(1), ("AB".into(), 1, 2)); // A on top
+        assert_eq!(turn(2), ("BA".into(), 2, 1));
+        assert_eq!(turn(3), ("BA".into(), 1, 2)); // B on top
+        // 2x2: A B / C D turned once is C A / D B.
+        let square: Vec<u8> = [px(b'A'), px(b'B'), px(b'C'), px(b'D')].concat();
+        let (out, ..) = super::turned(&square, 2, 2, 1);
+        assert_eq!(out.chunks(4).map(|p| p[0] as char).collect::<String>(), "CADB");
     }
 
     #[test]

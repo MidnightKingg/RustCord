@@ -65,6 +65,8 @@ pub(crate) struct Rtp {
     pub payload_type: u8,
     /// Discord's unofficial extension 5, only after transport authentication.
     pub transport_sequence: Option<u16>,
+    /// RustCord: the sender's camera orientation (3GPP CVO, Discord's extension 4).
+    pub orientation: Option<u8>,
     pub payload: Vec<u8>,
 }
 /// Feedback for RustCord's video SSRC, returned only after the whole compound packet validates.
@@ -313,6 +315,7 @@ impl Encryption {
             )
             .ok()?;
         let mut transport_sequence = None;
+        let mut orientation = None;
         if extended {
             let extension_len = usize::from(u16::from_be_bytes(
                 packet[csrc_end + 2..csrc_end + 4].try_into().ok()?,
@@ -322,6 +325,7 @@ impl Encryption {
             }
             if packet[csrc_end..csrc_end + 2] == [0xbe, 0xde] {
                 transport_sequence = Self::transport_sequence(&frame[..extension_len]);
+                orientation = Self::video_orientation(&frame[..extension_len]);
             }
             frame.drain(..extension_len);
         }
@@ -339,8 +343,29 @@ impl Encryption {
             marker: packet[1] & 0x80 != 0,
             payload_type: packet[1] & 0x7f,
             transport_sequence,
+            orientation,
             payload: frame,
         })
+    }
+    /// RustCord: the one-byte value of extension 4 (3GPP video orientation), if present.
+    fn video_orientation(mut extensions: &[u8]) -> Option<u8> {
+        while let Some((&header, rest)) = extensions.split_first() {
+            extensions = rest;
+            let id = header >> 4;
+            if id == 0 {
+                continue;
+            }
+            if id == 15 {
+                break;
+            }
+            let length = usize::from(header & 15) + 1;
+            let value = extensions.get(..length)?;
+            extensions = &extensions[length..];
+            if id == 4 && length == 1 {
+                return Some(value[0]);
+            }
+        }
+        None
     }
     fn transport_sequence(mut extensions: &[u8]) -> Option<u16> {
         let mut sequence = None;
@@ -900,6 +925,10 @@ mod tests {
             Encryption::transport_sequence(&[0, 0x51, 0, 7, 0xf0]),
             Some(7)
         );
+        // RustCord: a phone's orientation beside the transport sequence (#249).
+        assert_eq!(Encryption::video_orientation(&[0x51, 0, 7, 0x40, 0x0a, 0]), Some(0x0a));
+        assert_eq!(Encryption::video_orientation(&[0x51, 0, 7]), None);
+        assert_eq!(Encryption::video_orientation(&[0x41, 1, 2]), None);
         crypto.counter = u32::MAX;
         assert!(crypto.seal(&header, b"x").is_err());
         let mut dave = Dave::new(1, Some(2), 3).unwrap();

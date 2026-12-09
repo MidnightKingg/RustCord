@@ -284,6 +284,8 @@ struct CameraDecoder {
     queue: crate::video_receive::DecoderQueue,
     lost: crate::video_receive::Lost,
     reference_source: Option<u32>,
+    /// RustCord: where its pictures go (it holds the sender's camera orientation).
+    sink: crate::video_receive::VideoSink,
 }
 
 type CameraDecoders = std::collections::HashMap<u64, CameraDecoder>;
@@ -332,6 +334,12 @@ fn receive_camera(
     let Some(rtp) = crate::stream::stream_video_packet(receivers, rtp) else { return };
     if !receivers.has_source(rtp.ssrc) {
         return;
+    }
+    // RustCord: the sender's camera orientation, quarter turns clockwise (#249).
+    if let Some(cvo) = rtp.orientation
+        && let Some(decoder) = receivers.owner(rtp.ssrc).and_then(|user| decoders.get(&user))
+    {
+        decoder.sink.rotation.store(cvo & 3, std::sync::atomic::Ordering::Relaxed);
     }
     reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, std::time::Instant::now());
     let first = receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
@@ -1470,11 +1478,11 @@ pub(crate) async fn run(
                                         decoders.remove(&user);
                                         feeds.remove(user);
                                     } else {
-                                        if !decoders.contains_key(&user)
-                                            && decoders.len() < crate::video_receive::MAX_SOURCES
-                                            && let Ok((queue, lost)) = crate::video_receive::spawn_decoder(feeds.add(user))
-                                        {
-                                            decoders.insert(user, CameraDecoder { queue, lost, reference_source: None });
+                                        if !decoders.contains_key(&user) && decoders.len() < crate::video_receive::MAX_SOURCES {
+                                            let sink = feeds.add(user);
+                                            if let Ok((queue, lost)) = crate::video_receive::spawn_decoder(sink.clone()) {
+                                                decoders.insert(user, CameraDecoder { queue, lost, reference_source: None, sink });
+                                            }
                                         }
                                         receivers.require_keyframe(user);
                                         next_sink_wants = Instant::now();
