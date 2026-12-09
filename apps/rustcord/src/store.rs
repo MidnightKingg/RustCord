@@ -1200,6 +1200,13 @@ impl Store {
         self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)))
     }
 
+    /// The servers Rencord's Read All marks as read: every one with something
+    /// unread or a mention, muted or not, as Vencord's ReadAllNotificationsButton
+    /// does (it acks every server's unread channels).
+    pub fn guilds_to_read(&self) -> Vec<Id> {
+        self.guilds.keys().copied().filter(|&g| self.guild_has_unread(g) || self.guild_mentions(g) > 0).collect()
+    }
+
     /// The server's red number, counted as Discord counts it
     /// ([`Self::countable_mentions`]).
     pub fn guild_mentions(&self, gid: Id) -> u32 {
@@ -2432,6 +2439,10 @@ mod tests {
         store.apply_guild_settings(&json!({ "guild_id": "500", "muted": true, "channel_overrides": [] }));
         assert!(!store.guild_unread(Id(500)));
         assert!(store.guild_has_unread(Id(500)));
+        // Read All takes it too: Vencord's marks muted servers as well.
+        assert_eq!(store.guilds_to_read(), vec![Id(500)]);
+        store.mark_read(Id(10));
+        assert!(store.guilds_to_read().is_empty());
     }
 
     /// A burst of reactions sent as one event counts each person once.

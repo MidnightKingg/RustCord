@@ -917,7 +917,7 @@ impl RustCord {
             self.open_add_server();
         }
         if read_all {
-            let guilds: Vec<Id> = self.store.guilds.keys().copied().filter(|g| self.store.guild_unread(*g)).collect();
+            let guilds = self.store.guilds_to_read();
             self.mark_guilds_read(&guilds);
         }
     }
