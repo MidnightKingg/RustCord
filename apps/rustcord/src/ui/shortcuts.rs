@@ -224,9 +224,16 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
     })
 }
 
-/// One zoom step, in tenths, within Settings → Appearance's 50–200%.
+/// The next of Discord's zoom levels up or down from `current` (the sign of
+/// `delta`), within Settings → Appearance's 50–200%.
 pub fn zoom_step(current: f32, delta: f32) -> f32 {
-    (((current + delta) * 10.0).round() / 10.0).clamp(0.5, 2.0)
+    // Discord's zoom levels (its Zoom Level slider's marks), not 10 % steps.
+    const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+    if delta > 0.0 {
+        LEVELS.into_iter().find(|z| *z > current + 0.001).unwrap_or(2.0)
+    } else {
+        LEVELS.into_iter().rev().find(|z| *z < current - 0.001).unwrap_or(0.5)
+    }
 }
 
 /// A keyboard zoom goes to prefs.json once the keys have rested this long
@@ -467,7 +474,7 @@ fn semibold(size: f32) -> FontId {
 fn combos_header(ui: &mut Ui, t: &Theme, w: f32) -> f32 {
     let sub = ui.fonts(|f| {
         let mut job = egui::text::LayoutJob::single_section(
-            "Master these to be the greatest Discord Discord Revolution player".into(),
+            crate::i18n::tr("Master these to be the greatest Discord Discord Revolution player").into(),
             egui::TextFormat { font_id: FontId::proportional(16.0), color: t.text_normal, line_height: Some(20.0), ..Default::default() },
         );
         job.wrap.max_width = w - 80.0;
@@ -475,7 +482,7 @@ fn combos_header(ui: &mut Ui, t: &Theme, w: f32) -> f32 {
     });
     let h = 59.0 + sub.size().y + 21.0;
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    let title = ui.painter().layout_no_wrap("Keyboard Combos".into(), FontId::proportional(26.0), t.header_primary);
+    let title = ui.painter().layout_no_wrap(crate::i18n::tr("Keyboard Combos").into(), FontId::proportional(26.0), t.header_primary);
     let title_w = title.size().x;
     ui.painter().galley(pos2(r.left() + 40.0, r.top() + 37.0 - title.size().y / 2.0), title, t.header_primary);
     paint_combo(ui, t, pos2(r.left() + 40.0 + title_w + 20.0, r.top() + 25.0), COMBOS_TOGGLE);
@@ -618,7 +625,7 @@ fn layout_groups(ui: &Ui, t: &Theme, w: f32) -> (Vec<Group>, f32) {
     let avail = w - 48.0;
     let label_job = |text: &str, wrap: f32| {
         let mut job = egui::text::LayoutJob::single_section(
-            text.into(),
+            crate::i18n::tr(text).into(),
             egui::TextFormat { font_id: FontId::proportional(14.0), color: t.text_normal, line_height: Some(18.0), ..Default::default() },
         );
         job.wrap.max_width = wrap;
@@ -628,7 +635,7 @@ fn layout_groups(ui: &Ui, t: &Theme, w: f32) -> (Vec<Group>, f32) {
     let mut y = 0.0;
     for (name, list) in groups(MAC) {
         let top = y;
-        let heading = ui.painter().layout_no_wrap(name.into(), semibold(20.0), t.header_primary);
+        let heading = ui.painter().layout_no_wrap(crate::i18n::tr(name).into(), semibold(20.0), t.header_primary);
         y += 24.0 + 24.0 + 8.0 + 8.0;
         let n = grid_columns(avail);
         let widest: Vec<f32> = (0..n)
@@ -759,11 +766,29 @@ mod tests {
     }
 
     #[test]
+    fn zoom_keys_with_alt_leave_the_zoom_alone() {
+        let ctx = egui::Context::default();
+        crate::features::own_zoom_keys(&ctx);
+        let altgr = Modifiers { command: true, ctrl: true, alt: true, ..Default::default() };
+        for key in [Key::Plus, Key::Equals, Key::Minus] {
+            assert_eq!(action(key, altgr, false), None);
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: altgr };
+            let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |_| {});
+            let _ = ctx.run(Default::default(), |_| {});
+            assert_eq!(ctx.zoom_factor(), 1.0, "{key:?}");
+        }
+    }
+
+    #[test]
     fn zoom_steps_stay_in_the_settings_range() {
         assert_eq!(zoom_step(1.0, 0.1), 1.1);
         assert_eq!(zoom_step(1.0, -0.1), 0.9);
         assert_eq!(zoom_step(2.0, 0.1), 2.0);
         assert_eq!(zoom_step(0.5, -0.1), 0.5);
+        // Discord's levels, from wherever the slider left it.
+        assert_eq!(zoom_step(1.1, 0.1), 1.25);
+        assert_eq!(zoom_step(0.9, -0.1), 0.8);
+        assert_eq!(zoom_step(1.3, -0.1), 1.25);
     }
 
     #[test]
