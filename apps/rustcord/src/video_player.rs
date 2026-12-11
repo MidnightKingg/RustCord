@@ -286,8 +286,17 @@ impl VideoPlayer {
                 self.audio_started = true;
                 sink.play();
             }
-            if finished && !sink.is_paused() {
-                sink.pause();
+            // follow the videos state every frame, not just on the edges
+            // otherwise a replay/seek after the end gets repaused by the stale finished flag and never resumes
+            if self.audio_started {
+                let want_paused = paused || finished;
+                if want_paused != sink.is_paused() {
+                    if want_paused {
+                        sink.pause();
+                    } else {
+                        sink.play();
+                    }
+                }
             }
         }
     }
@@ -296,6 +305,10 @@ impl VideoPlayer {
     pub fn toggle(&mut self) {
         let finished = self.shared.lock().map(|s| s.finished).unwrap_or(false);
         if finished {
+            // clear it now so pump() doesnt repause the sound in the gap before the video thread notices the seek
+            if let Ok(mut s) = self.shared.lock() {
+                s.finished = false;
+            }
             self.seek_to(0.0);
             self.ctl.paused.store(false, Ordering::Relaxed);
             if let Some(s) = &self.sink {
@@ -346,7 +359,7 @@ impl VideoPlayer {
 
 /// Where downloaded copies go when a video can't be streamed.
 fn temp_dir() -> Option<std::path::PathBuf> {
-    Some(directories::ProjectDirs::from("dev", "RustCord", "RustCord")?.cache_dir().join("video-tmp"))
+    Some(crate::paths::cache_dir()?.join("video-tmp"))
 }
 
 /// Remove leftover downloaded copies (at start, and before a new one).
@@ -410,11 +423,11 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
                 if never_started && source == url && !ctl.stop.load(Ordering::Relaxed) {
                     log::info!("video: couldn't stream ({e}); downloading it instead");
                     clear_temp();
-                    source = download_to_file(url, &ctl.stop).map_err(|e| format!("Couldn't load the video: {e}"))?;
+                    source = download_to_file(url, &ctl.stop).map_err(|e| crate::i18n::trf("Couldn't load the video: {e}", &[("e", &e)]))?;
                     audio_running = false;
                     continue;
                 }
-                return Err(format!("Couldn't play the video: {e}"));
+                return Err(crate::i18n::trf("Couldn't play the video: {e}", &[("e", &e)]));
             }
         }
         if ctl.stop.load(Ordering::Relaxed) {
@@ -581,7 +594,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
 
 #[cfg(not(windows))]
 fn play_once(_: &str, _: &Arc<Mutex<Shared>>, _: &Arc<Ctl>, _: &egui::Context) -> Result<(), String> {
-    Err("Videos play on Windows only for now.".into())
+    Err(crate::i18n::tr("Videos play on Windows only for now.").into())
 }
 
 /// Is this attachment a video Discord would play inline?
