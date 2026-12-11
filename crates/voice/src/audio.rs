@@ -459,9 +459,9 @@ fn worker(
             // (The mic test ignores Push to Talk: it shows what your microphone picks up.)
             let threshold = if loopback { crate::settings::send_threshold_db() } else { crate::settings::call_threshold_db() };
             // Automatic sensitivity (voice activity, not Push to Talk): speech opens the
-            // gate whatever its level, other sound doesn't, as Discord's automatic mode.
+            // gate whatever its level and other sound doesn't, like Discord's automatic
+            // mode. (-80 is the gate's floor; i16::MIN would mean Push to Talk held.)
             let threshold = if crate::settings::automatic_sensitivity() && (loopback || !crate::settings::push_to_talk_on()) {
-                // (-80, the gate's floor, not i16::MIN: that is Push to Talk held, with no lead-in.)
                 if processing.speech() { -80 } else { i16::MAX }
             } else {
                 threshold.saturating_add(raised.round() as i16)

@@ -39,8 +39,10 @@ pub struct AudioSettings {
     /// Input sensitivity: the microphone level (dBFS, `-80.0..=0.0`) above which you are sent
     /// and shown as speaking. Quieter sound, such as headphone bleed, is dropped.
     pub input_sensitivity_db: f32,
-    /// Discord's "Automatically determine input sensitivity": RNNoise's speech
-    /// detection decides when you're sent, not `input_sensitivity_db`.
+    /// Discord's "Automatically determine input sensitivity": while Voice Isolation runs,
+    /// RNNoise's own speech detection decides when you are sent, not
+    /// `input_sensitivity_db`. Without Voice Isolation it does nothing (so it never runs
+    /// RNNoise by itself).
     pub automatic_sensitivity: bool,
 }
 impl Default for AudioSettings {
@@ -123,12 +125,14 @@ pub fn audio_settings() -> AudioSettings {
         automatic_gain_control: GAIN_CONTROL.load(Ordering::Acquire),
         listen_to_mic: listen_to_mic(),
         input_sensitivity_db: f32::from(send_threshold_db()),
-        automatic_sensitivity: automatic_sensitivity(),
+        automatic_sensitivity: AUTO_SENSITIVITY.load(Ordering::Acquire),
     }
 }
 
+/// Automatic input sensitivity in effect: chosen, and Voice Isolation's RNNoise running
+/// to detect speech.
 pub(crate) fn automatic_sensitivity() -> bool {
-    AUTO_SENSITIVITY.load(Ordering::Acquire)
+    AUTO_SENSITIVITY.load(Ordering::Acquire) && ISOLATION.load(Ordering::Acquire)
 }
 
 /// "Video Hardware Acceleration" (on unless turned off).
@@ -144,6 +148,21 @@ pub fn set_video_hardware_acceleration(on: bool) {
 
 pub(crate) fn video_hardware_acceleration() -> bool {
     VIDEO_HARDWARE.load(Ordering::Acquire)
+}
+
+/// Cameras on macOS, which are experimental (off unless turned on).
+static MACOS_CAMERAS: AtomicBool = AtomicBool::new(false);
+
+/// macOS: cameras are experimental there and stay hidden (no list, nothing opens) until
+/// this turns them on. No effect on other systems, where cameras are always available.
+pub fn set_macos_cameras(on: bool) {
+    MACOS_CAMERAS.store(on, Ordering::Release);
+}
+
+/// Whether cameras may be listed and opened on this system.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn cameras_enabled() -> bool {
+    !cfg!(target_os = "macos") || MACOS_CAMERAS.load(Ordering::Acquire)
 }
 
 /// Push to Talk: 0 = off (voice activity), 1 = on and the key is up, 2 = held.
@@ -171,7 +190,7 @@ pub(crate) fn call_threshold_db() -> i16 {
     }
 }
 
-/// Push to Talk is the input mode (held or not).
+/// Push to Talk is the input mode (key held or not).
 pub(crate) fn push_to_talk_on() -> bool {
     PUSH_TO_TALK.load(Ordering::Acquire) != 0
 }
@@ -217,8 +236,8 @@ pub(crate) struct Processing {
     echo: Option<Box<crate::echo::Canceller>>,
     agc: Option<crate::agc::Agc>,
     denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
-    /// RNNoise's speech probability for the last frame (the larger of its two
-    /// hops), while Voice Isolation or automatic sensitivity runs it.
+    /// RNNoise's speech probability for the last frame (the larger of its two hops); 0
+    /// while Voice Isolation is off.
     speech: f32,
 }
 impl Processing {
@@ -249,10 +268,7 @@ impl Processing {
             self.agc = None;
             0.0
         };
-        // RNNoise also runs for automatic sensitivity, for its speech detection only:
-        // the frame stays as it was unless Voice Isolation is on.
-        let isolation = ISOLATION.load(Ordering::Acquire);
-        if isolation || AUTO_SENSITIVITY.load(Ordering::Acquire) {
+        if ISOLATION.load(Ordering::Acquire) {
             const HOP: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
             let denoiser = self
                 .denoiser
@@ -265,10 +281,8 @@ impl Processing {
                 for (scaled, sample) in input.iter_mut().zip(hop.iter()) {
                     *scaled = sample * 32_768.0;
                 }
+                // (Its voice activity estimate comes with the denoising, at no extra cost.)
                 speech = speech.max(denoiser.process_frame(&mut output, &input));
-                if !isolation {
-                    continue;
-                }
                 for (sample, denoised) in hop.iter_mut().zip(output.iter()) {
                     *sample = if denoised.is_finite() {
                         (denoised / 32_768.0).clamp(-1.0, 1.0)
@@ -286,14 +300,15 @@ impl Processing {
         raised
     }
 
-    /// With automatic sensitivity: did the last frame sound like speech?
+    /// Whether the last frame sounded like speech to RNNoise (always false while Voice
+    /// Isolation is off).
     pub fn speech(&self) -> bool {
         self.speech >= SPEECH_PROBABILITY
     }
 }
 
-/// RNNoise's speech probability from which a frame counts as speech: speech
-/// sits well above it, fans, keys and room noise well below.
+/// RNNoise's speech probability from which a frame counts as speech for automatic
+/// sensitivity: the activation threshold Discord's own (Krisp) voice detection uses.
 const SPEECH_PROBABILITY: f32 = 0.5;
 
 /// One microphone or speaker device.
@@ -408,7 +423,8 @@ mod tests {
         assert_eq!(now.input_sensitivity_db, -80.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));
         assert_eq!((now.input_volume, now.output_volume), (1.0, 1.0));
-        assert!(now.voice_isolation && now.automatic_gain_control);
+        assert!(now.voice_isolation && now.automatic_gain_control && now.automatic_sensitivity);
+        assert!(automatic_sensitivity(), "with Voice Isolation on");
         assert!(device_revision() > before);
         // Changing only volumes keeps the device revision (no device reopen).
         let revision = device_revision();
@@ -419,6 +435,24 @@ mod tests {
         assert_eq!(device_revision(), revision);
         assert_eq!(output_gain(), 1.5);
         set_audio_settings(&AudioSettings::default());
+    }
+
+    #[test]
+    fn white_noise_is_not_speech() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut processing = Processing::default();
+        ISOLATION.store(true, Ordering::Release);
+        // Fresh white noise each frame: RNNoise denoises it and doesn't call it speech.
+        let mut seed = 1u32;
+        for _ in 0..50 {
+            let mut frame: Frame = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 16_777_216.0 * 0.1 - 0.05
+            });
+            processing.apply(&mut frame);
+        }
+        assert!(!processing.speech(), "steady noise isn't speech");
+        ISOLATION.store(false, Ordering::Release);
     }
 
     #[test]
@@ -439,32 +473,8 @@ mod tests {
         ISOLATION.store(false, Ordering::Release);
         processing.apply(&mut noisy);
         assert!(processing.denoiser.is_none(), "Studio frees the denoiser");
+        assert!(!processing.speech() && !automatic_sensitivity(), "nothing detects speech without it");
         INPUT_GAIN.store(1.0f32.to_bits(), Ordering::Release);
-    }
-
-    #[test]
-    fn automatic_sensitivity_listens_without_changing_the_sound() {
-        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut processing = Processing::default();
-        AUTO_SENSITIVITY.store(true, Ordering::Release);
-        // Steady white noise, fresh each frame: RNNoise runs (for its speech
-        // detection), the frame is untouched.
-        let mut seed = 1u32;
-        let mut frame: Frame = [0.0; 960];
-        for _ in 0..50 {
-            let noise: Frame = std::array::from_fn(|_| {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (seed >> 8) as f32 / 16_777_216.0 * 0.1 - 0.05
-            });
-            frame = noise;
-            processing.apply(&mut frame);
-            assert_eq!(frame, noise, "without Voice Isolation the sound stays as it was");
-        }
-        assert!(processing.denoiser.is_some());
-        assert!(!processing.speech(), "steady noise isn't speech");
-        AUTO_SENSITIVITY.store(false, Ordering::Release);
-        processing.apply(&mut frame);
-        assert!(processing.denoiser.is_none() && !processing.speech());
     }
 
     #[test]
