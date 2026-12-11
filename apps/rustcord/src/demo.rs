@@ -1387,7 +1387,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             | Command::SessionOver
             | Command::EndSession { .. }
             | Command::Ack { .. }
-            | Command::AckManual { .. } => {}
+            | Command::AckManual { .. }
+            | Command::AckBulk(_) => {}
         }
     }
 }
