@@ -359,7 +359,7 @@ fn questions(ui: &mut Ui, t: &Theme, g: Id, list: &mut Vec<Question>) {
                 let kind = tr(QUESTION_KINDS.iter().find(|(k, _)| *k == q.kind).map_or("Short Answer", |(_, name)| *name));
                 combo(ui, &format!("ss_question_kind_{i}"), 180.0, WidgetText::from(kind), |ui| {
                     for (k, name) in QUESTION_KINDS {
-                        if ui.selectable_label(q.kind == k, tr(name)).clicked() {
+                        if crate::ui::select::option(ui, q.kind == k, tr(name)).clicked() {
                             q.kind = k.to_string();
                         }
                     }
@@ -461,7 +461,7 @@ fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &m
 
 /// Discord's "Careful — you have unsaved changes!" bar, floating at the
 /// bottom of the page. Returns (Save Changes, Reset) clicks.
-fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
+pub(in crate::ui) fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
     let x = ui.max_rect().x_range();
     let bottom = ui.clip_rect().bottom();
     let bar = Rect::from_min_max(pos2(x.min - 10.0, bottom - 72.0), pos2(x.max + 10.0, bottom - 20.0));
@@ -795,7 +795,7 @@ impl RustCord {
         ui.add_enabled_ui(!busy, |ui| {
             combo(ui, "ss_community_locale", 320.0, WidgetText::from(shown), |ui| {
                 for &(l, name) in LOCALES {
-                    if ui.selectable_label(l == locale, tr(name)).clicked() && l != locale {
+                    if crate::ui::select::option(ui, l == locale, tr(name)).clicked() && l != locale {
                         patch_guild(acts, g, json!({ "preferred_locale": l }));
                     }
                 }
@@ -899,12 +899,12 @@ fn pick_channel(ui: &mut Ui, t: &Theme, id: &str, value: &mut Option<Id>, option
     };
     combo(ui, id, w, selected, |ui| {
         if let Some(label) = create {
-            if ui.selectable_label(*value == Some(CREATE), tr(label)).clicked() {
+            if crate::ui::select::option(ui, *value == Some(CREATE), tr(label)).clicked() {
                 *value = Some(CREATE);
             }
         }
         for o in options {
-            if ui.selectable_label(*value == Some(o.id), chan_job(t, o, false)).clicked() {
+            if crate::ui::select::option(ui, *value == Some(o.id), chan_job(t, o, false)).clicked() {
                 *value = Some(o.id);
             }
         }
@@ -943,9 +943,7 @@ impl RustCord {
         }
         let Some(v) = self.ss_loaded(ui, t, &tag, &path, acts) else { return };
         let boosts = vu64(v, "premium_subscription_count");
-        let created = chrono::DateTime::from_timestamp((g.timestamp_ms() / 1000) as i64, 0)
-            .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string())
-            .unwrap_or_default();
+        let created = crate::dates::local((g.timestamp_ms() / 1000) as i64).map(|d| crate::dates::format(&d, crate::dates::Format::ShortMonthDate)).unwrap_or_default();
         let tiles = [
             ("MEMBERS", grouped(vu64(v, "approximate_member_count"))),
             ("ONLINE", grouped(vu64(v, "approximate_presence_count"))),

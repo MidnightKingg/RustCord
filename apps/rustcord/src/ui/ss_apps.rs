@@ -373,7 +373,7 @@ impl RustCord {
                         let width = ui.available_width();
                         super::combo(ui, &format!("ss_webhook_channel_{}", id.0), width, selected, |ui| {
                             for o in channels.iter() {
-                                if ui.selectable_label(d.channel == Some(o.id), super::chan_job(t, o, false)).clicked() {
+                                if crate::ui::select::option(ui, d.channel == Some(o.id), super::chan_job(t, o, false)).clicked() {
                                     d.channel = Some(o.id);
                                 }
                             }
@@ -749,7 +749,7 @@ impl RustCord {
             });
         ui.add_space(8.0);
         let synced = chrono::DateTime::parse_from_rfc3339(super::vstr(tp, "updated_at"))
-            .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string())
+            .map(|d| crate::dates::format(&d.with_timezone(&chrono::Local), crate::dates::Format::ShortMonthDate))
             .unwrap_or_default();
         let uses = super::vu64(tp, "usage_count");
         super::help(ui, t, &trf(if uses == 1 { "Used 1 time. Last synced {synced}." } else { "Used {uses} times. Last synced {synced}." }, &[("uses", &uses), ("synced", &synced)]));

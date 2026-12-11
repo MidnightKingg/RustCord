@@ -558,13 +558,13 @@ impl RustCord {
                     None => tr("All Users").to_string(),
                 };
                 combo(ui, "ss_audit_user", 220.0, WidgetText::from(shown), |ui| {
-                    if ui.selectable_label(st.user.is_none(), tr("All Users")).clicked() {
+                    if crate::ui::select::option(ui, st.user.is_none(), tr("All Users")).clicked() {
                         st.user = None;
                         changed = true;
                     }
                     for u in users {
                         let Some(id) = vid(u, "id") else { continue };
-                        if ui.selectable_label(st.user == Some(id), user_label(u)).clicked() {
+                        if crate::ui::select::option(ui, st.user == Some(id), user_label(u)).clicked() {
                             st.user = Some(id);
                             changed = true;
                         }
@@ -575,12 +575,12 @@ impl RustCord {
                 section(ui, t, tr("FILTER BY ACTION"));
                 let shown = st.action.and_then(|a| ACTIONS.iter().find(|(n, _)| *n == a)).map_or("All Actions", |(_, l)| *l);
                 combo(ui, "ss_audit_action", 220.0, WidgetText::from(tr(shown)), |ui| {
-                    if ui.selectable_label(st.action.is_none(), tr("All Actions")).clicked() {
+                    if crate::ui::select::option(ui, st.action.is_none(), tr("All Actions")).clicked() {
                         st.action = None;
                         changed = true;
                     }
                     for &(n, label) in ACTIONS {
-                        if ui.selectable_label(st.action == Some(n), tr(label)).clicked() {
+                        if crate::ui::select::option(ui, st.action == Some(n), tr(label)).clicked() {
                             st.action = Some(n);
                             changed = true;
                         }
@@ -596,10 +596,7 @@ impl RustCord {
 
         // A new first page on its way: don't show the old list meanwhile.
         if self.api_busy(&tag_audit_page(g)) && !st.appending {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(tr("Loading…")).color(t.text_muted));
-            });
+            crate::ui::chat_placeholder::text_rows(ui, 1, t.text_normal, 6);
             return;
         }
         let log = match self.api_result(&tag_audit(g)) {
@@ -625,7 +622,7 @@ impl RustCord {
         if st.more {
             ui.add_space(8.0);
             if st.appending {
-                ui.spinner();
+                crate::ui::chat_placeholder::text_rows(ui, 2, t.text_normal, 2);
             } else if btn(ui, t, Btn::Secondary, tr("Load More"), true).clicked() {
                 let last = entries.last().and_then(|e| vid(e, "id"));
                 st.appending = true;
@@ -1005,18 +1002,17 @@ fn span_words(secs: i64) -> String {
     plural(n.round() as u64, unit)
 }
 
-/// "Today at 19:50", "Yesterday at …", "Last Friday at …", else "09/11/2026",
+/// "Today at 7:50 PM", "Yesterday at …", "Last Friday at …", else "11/9/26",
 /// like Discord's audit log.
 fn when_label(ms: u64) -> String {
-    let Some(at) = chrono::DateTime::from_timestamp((ms / 1000) as i64, 0) else { return String::new() };
-    let local = at.with_timezone(&chrono::Local);
-    let days = (chrono::Local::now().date_naive() - local.date_naive()).num_days();
-    let time = local.format(super::super::time_fmt());
-    match days {
-        0 => trf("Today at {time}", &[("time", &time)]),
-        1 => trf("Yesterday at {time}", &[("time", &time)]),
-        2..=6 => trf("Last {day} at {time}", &[("day", &crate::i18n::weekday(&local)), ("time", &time)]),
-        _ => crate::i18n::date_numeric(local),
+    use crate::dates::Format;
+    let Some(local) = crate::dates::local((ms / 1000) as i64) else { return String::new() };
+    if let Some(words) = crate::dates::day_words(&local) {
+        return words;
+    }
+    match (chrono::Local::now().date_naive() - local.date_naive()).num_days() {
+        2..=6 => trf("Last {day} at {time}", &[("day", &crate::dates::weekday(&local)), ("time", &crate::dates::format(&local, Format::Time))]),
+        _ => crate::dates::format(&local, Format::Date),
     }
 }
 
@@ -1448,7 +1444,7 @@ impl RustCord {
                 let shown = TIMEOUTS.iter().find(|(s, _)| *s == d.timeout_secs).map_or_else(|| span_words(d.timeout_secs as i64), |(_, l)| tr(l).to_string());
                 combo(ui, "ss_rule_timeout", 200.0, WidgetText::from(shown), |ui| {
                     for &(secs, label) in TIMEOUTS {
-                        if ui.selectable_label(d.timeout_secs == secs, tr(label)).clicked() {
+                        if crate::ui::select::option(ui, d.timeout_secs == secs, tr(label)).clicked() {
                             d.timeout_secs = secs;
                         }
                     }
@@ -1467,7 +1463,7 @@ impl RustCord {
         let mut add = None;
         combo(ui, "ss_rule_add_role", 220.0, WidgetText::from(tr("Add a role")), |ui| {
             for r in roles.iter().filter(|r| !d.exempt_roles.contains(&r.id)) {
-                if ui.selectable_label(false, &r.name).clicked() {
+                if crate::ui::select::option(ui, false, &r.name).clicked() {
                     add = Some(r.id);
                 }
             }
@@ -1483,7 +1479,7 @@ impl RustCord {
         let mut add = None;
         combo(ui, "ss_rule_add_channel", 220.0, WidgetText::from(tr("Add a channel")), |ui| {
             for c in channels.iter().filter(|c| !d.exempt_channels.contains(&c.id)) {
-                if ui.selectable_label(false, &c.name).clicked() {
+                if crate::ui::select::option(ui, false, &c.name).clicked() {
                     add = Some(c.id);
                 }
             }
