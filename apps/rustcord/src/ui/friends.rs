@@ -649,7 +649,7 @@ impl RustCord {
             return vec![item(None, "Start Video Call", FriendAct::Call(true)), item(None, "Start Voice Call", FriendAct::Call(false)), red("Remove Friend", FriendAct::Remove)];
         }
         let rel = self.store.relationships.get(&user);
-        let (blocked, ignored) = (rel.is_some_and(|r| r.kind == 2), rel.is_some_and(|r| r.user_ignored));
+        let (friend, blocked, ignored) = (rel.is_some_and(|r| r.kind == 1), rel.is_some_and(|r| r.kind == 2), rel.is_some_and(|r| r.user_ignored));
         let mut rows = vec![
             item(None, "Profile", FriendAct::Profile),
             item(None, "Message", FriendAct::Message),
@@ -671,7 +671,9 @@ impl RustCord {
         if !servers.is_empty() {
             rows.push(Row::Sub { glyph: None, label: "Invite to Server".into(), sub: None, rows: servers });
         }
-        rows.push(item(None, "Remove Friend", FriendAct::Remove));
+        if friend {
+            rows.push(item(None, "Remove Friend", FriendAct::Remove));
+        }
         if !blocked {
             rows.push(item(None, if ignored { "Unignore" } else { "Ignore" }, FriendAct::Ignore(!ignored)));
         }
@@ -687,8 +689,11 @@ impl RustCord {
         match dm {
             Some(ch) if video => self.start_dm_video_call(ch),
             Some(ch) => self.start_dm_call(ch),
-            // shortcut: with no DM yet this only opens one (call from its header); queue the call after Command::OpenDm to upgrade.
-            None => self.open_dm_with(user, String::new()),
+            // No DM yet: open one, and the call starts once it's there.
+            None => {
+                self.open_dm_with(user, String::new());
+                self.pending_dm_call = Some((user, video));
+            }
         }
     }
 
