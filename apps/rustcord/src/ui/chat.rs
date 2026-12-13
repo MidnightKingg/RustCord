@@ -2903,15 +2903,18 @@ impl RustCord {
         let t = &self.theme;
         let sizes: Vec<(f32, f32)> = items.iter().map(|a| (a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32)).collect();
         let (cells, height) = mosaic(&sizes, max_w);
-        let (area, _) = ui.allocate_exact_size(vec2(max_w, height), Sense::hover());
+        let (area, area_resp) = ui.allocate_exact_size(vec2(max_w, height), Sense::hover());
+        // Cells take their ids from this mosaic's own (one per message on screen: the
+        // same message can show in the chat and the pins at once) and their place in it.
+        let scope = area_resp.id.with("mosaic");
         let corners = [area.left_top(), area.right_top(), area.left_bottom(), area.right_bottom()];
-        for ((a, cell), &(iw, ih)) in items.iter().zip(cells).zip(&sizes) {
+        for (i, ((a, cell), &(iw, ih))) in items.iter().zip(cells).zip(&sizes).enumerate() {
             let rect = cell.translate(area.min.to_vec2());
             // 8 px at the mosaic's own corners, 2 px between its cells (Discord's).
             let round = |p: Pos2| if corners.iter().any(|c| (*c - p).length() < 1.0) { 8.0 } else { 2.0 };
             let rounding = egui::Rounding { nw: round(rect.left_top()), ne: round(rect.right_top()), sw: round(rect.left_bottom()), se: round(rect.right_bottom()) };
             let proxy = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
-            let resp = ui.interact(rect, egui::Id::new(("mosaic", a.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let resp = ui.interact(rect, scope.with((i, a.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if a.filename.starts_with("SPOILER_") && !self.spoiler_shown((a.id, 0)) {
                 ui.painter().rect_filled(rect, rounding, spoiler_colors(t).0);
                 if proxy.contains("discordapp.") {
